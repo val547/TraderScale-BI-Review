@@ -24,6 +24,7 @@ function loadModule(name, testWindow) {
 
 const testWindow = { BIProductionConnector: { inDateRange: () => true } };
 loadModule('economics', testWindow);
+loadModule('payout-consistency', testWindow);
 loadModule('account-analytics', testWindow);
 
 const ui = { money: value => '$' + value, number: String, escape: String };
@@ -94,4 +95,41 @@ assert.deepEqual(analytics.getReport(hierarchyContext).rows.map(row=>row.id),['A
 assert.deepEqual(analytics.exportRows(hierarchyContext).map(row=>row.AccountId),['A5']);
 assert.deepEqual(hierarchyContext.filters,filters);
 
-console.log('Live client economics checks passed.');
+
+const funded = {
+  ...accounts[0], initialBalance: 50000, drawdownEquity: 50000,
+  realizedPnl: 1200, openPnl: 0, consistencyType: 'TopDayProfit',
+  consistency: 20, consistencyLimit: 40, dailyHeadroom: 1000.01, maxHeadroom: 1300,
+};
+const ruleContext = {
+  ...accountContext, local: {},
+  data: { ...accountContext.data, accounts: [
+    funded,
+    { ...funded, id: 'B', consistencyLimit: 20, dailyHeadroom: 1000, maxHeadroom: null },
+    { ...funded, id: 'C', consistencyLimit: 0, dailyHeadroom: null, maxHeadroom: null },
+    { ...funded, id: 'D', consistency: null, dailyHeadroom: -0.01 },
+    { ...funded, id: 'E', consistencyType: 'Unsupported', initialBalance: null },
+    { ...funded, id: 'F', consistencyType: 'BestWorstDayProfit', consistency: 35, consistencyLimit: 40 },
+  ] },
+};
+const ruleAnalytics = analytics.getReport(ruleContext);
+const assessed = Object.fromEntries(ruleAnalytics.accounts.map(row => [row.id, row]));
+assert.equal(ruleAnalytics.counts.consistency, 2);
+assert.equal(assessed.B.consistency.passed, false, 'A score equal to the account threshold is outside the rule.');
+assert.equal(assessed.C.consistency.assessed, false, 'Zero threshold is not replaced by the programme threshold.');
+assert.equal(assessed.D.consistency.assessed, false, 'Missing score remains unassessed.');
+assert.equal(assessed.E.consistency.assessed, false, 'Unrecognized rule type remains unassessed.');
+assert.equal(assessed.A.near, false, 'A cent above 2% is outside the proximity threshold.');
+assert.equal(assessed.B.near, true, 'The exact 2% threshold counts even if the other floor is missing.');
+assert.equal(assessed.B.limitsComplete, false);
+assert.equal(assessed.C.closest, null);
+assert.equal(assessed.D.limitCrossed, true);
+assert.equal(assessed.E.closest, null, 'A notional size cannot replace the opening balance.');
+const consistencyReport = testWindow.BIPayoutConsistency.getReport(ruleContext);
+assert.equal(consistencyReport.total, 3);
+assert.equal(consistencyReport.within, 2);
+assert.equal(testWindow.BIPayoutConsistency.accountSummary('B', ruleContext).limit, 20);
+assert.match(snapshot, /consistencyType === "TopDayProfit" \? topDayScore\s*: consistencyType === "BestWorstDayProfit" \? bestWorstDayScore/);
+assert.match(snapshot, /x\.current_equity AS drawdown_equity, x\.daily_loss_equity_level, x\.max_loss_equity_level/);
+
+console.log('Live client economics, account consistency and drawdown checks passed.');
