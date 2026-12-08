@@ -246,7 +246,7 @@ WITH latest_accounts AS (
   ) = 1
 ), latest_details AS (
   SELECT account_id, status, current_balance, current_equity, breached_at,
-    start_balance, currency, profit_share_percentage, fetched_at
+    start_balance, currency, profit_share_percentage, consistency_type, consistency_percentage, fetched_at
   FROM \`trader-scale-486213.trader_scale.src_prop_accounts_detail\`
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY account_id ORDER BY fetched_at DESC, updated_at DESC, created_at DESC
@@ -256,7 +256,8 @@ WITH latest_accounts AS (
     SAFE_CAST(total_trades AS INT64) AS total_trades,
     SAFE_CAST(win_rate AS FLOAT64) AS win_rate,
     SAFE_CAST(net_profit AS NUMERIC) AS net_profit,
-    SAFE_CAST(consistency_top_day_profit_percentage AS FLOAT64) AS consistency_percentage
+    consistency_top_day_profit_percentage, consistency_best_worst_day_profit_percentage,
+    current_equity, daily_loss_equity_level, max_loss_equity_level
   FROM \`trader-scale-486213.trader_scale.fct_account_analytics\`
   QUALIFY ROW_NUMBER() OVER (
     PARTITION BY account_id ORDER BY etl_updated_at DESC, etl_loaded_at DESC
@@ -288,7 +289,10 @@ SELECT a.account_id, CAST(a.account_nr AS STRING) AS account_login,
   d.currency, d.profit_share_percentage,
   IF(d.fetched_at > a.core_clock, COALESCE(d.current_balance, a.current_balance), a.current_balance) AS current_balance,
   IF(d.fetched_at > a.core_clock, COALESCE(d.current_equity, a.current_equity), a.current_equity) AS current_equity,
-  a.profit, x.first_trade_date, x.total_trades, x.win_rate, x.net_profit, x.consistency_percentage,
+  a.profit, x.first_trade_date, x.total_trades, x.win_rate, x.net_profit,
+  d.consistency_type, d.consistency_percentage AS consistency_threshold,
+  x.consistency_top_day_profit_percentage, x.consistency_best_worst_day_profit_percentage,
+  x.current_equity AS drawdown_equity, x.daily_loss_equity_level, x.max_loss_equity_level,
   IF(d.fetched_at > a.core_clock, d.breached_at, a.breached_at) AS breached_at,
   a.created_at, a.updated_at,
   GREATEST(a.core_clock, COALESCE(d.fetched_at, TIMESTAMP '1970-01-01')) AS snapshot_at,
@@ -793,6 +797,14 @@ export async function buildSnapshot(serviceAccountJson: string) {
     const status = accountStatus(row);
     const share = optionalNumber(row.profit_share_percentage);
     const planSize = productSize(row);
+    const consistencyType = text(row.consistency_type).trim();
+    const topDayScore = optionalNumber(row.consistency_top_day_profit_percentage);
+    const bestWorstDayScore = optionalNumber(row.consistency_best_worst_day_profit_percentage);
+    const consistency = consistencyType === "TopDayProfit" ? topDayScore
+      : consistencyType === "BestWorstDayProfit" ? bestWorstDayScore : null;
+    const drawdownEquity = optionalNumber(row.drawdown_equity);
+    const dailyLossEquityLevel = optionalNumber(row.daily_loss_equity_level);
+    const maxLossEquityLevel = optionalNumber(row.max_loss_equity_level);
     return {
       id: text(row.account_id), login: text(row.account_login), orderId: "",
       customerId: text(row.customer_id),
@@ -805,7 +817,12 @@ export async function buildSnapshot(serviceAccountJson: string) {
       initialBalance, balance, equity, realizedPnl, openPnl: balance !== null && equity !== null ? equity - balance : null,
       dailyStartEquity: equity, dailyDrawdownUsed: null, dailyDrawdownLimit: null,
       maxDrawdownUsed: null, maxDrawdownLimit: null,
-      dailyHeadroom: null, maxHeadroom: null, profitTarget: null, profitTargetRemaining: null,
+      drawdownEquity, dailyLossEquityLevel, maxLossEquityLevel,
+      dailyHeadroom: drawdownEquity !== null && dailyLossEquityLevel !== null && dailyLossEquityLevel > 0
+        ? drawdownEquity - dailyLossEquityLevel : null,
+      maxHeadroom: drawdownEquity !== null && maxLossEquityLevel !== null && maxLossEquityLevel > 0
+        ? drawdownEquity - maxLossEquityLevel : null,
+      profitTarget: null, profitTargetRemaining: null,
       rewardShare: share === null ? null : share > 1 ? share / 100 : share,
       payoutAccrued: null as number | null, payoutApproved: number(row.approved_unpaid), payoutPaid: number(row.paid_total),
       eligibleNow: false, riskLevel: stage === "Breached" ? "High" : "Normal",
@@ -817,7 +834,11 @@ export async function buildSnapshot(serviceAccountJson: string) {
       tradeNetRealized: trade ? number(trade.net_realized) : null,
       firstClosedTradeAt: trade ? date(trade.first_closed_trade_at) : "",
       lastClosedTradeAt: trade ? date(trade.last_closed_trade_at) : "",
-      tradeHistoryAvailable: Boolean(trade), consistency: optionalNumber(row.consistency_percentage), profitDays: null as number | null,
+      tradeHistoryAvailable: Boolean(trade), consistency, consistencyType,
+      consistencyLimit: optionalNumber(row.consistency_threshold),
+      consistencyTopDayProfitPercentage: topDayScore,
+      consistencyBestWorstDayProfitPercentage: bestWorstDayScore,
+      profitDays: null as number | null,
       challengeFormat: challengeFormat(row), phase: challengePhase(row, stage), snapshotAt: date(row.snapshot_at),
       daysSinceOpen: Math.max(0, Math.floor((Date.now() - Date.parse(`${date(row.created_at)}T00:00:00Z`)) / 86400000)),
       demoRules: false,

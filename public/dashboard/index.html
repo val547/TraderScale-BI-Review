@@ -2652,6 +2652,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       '<th class="numeric">Accrued rewards</th><th class="numeric">Awaiting payment</th><th class="numeric">Near trader loss limit</th><th></th></tr></thead><tbody>' +
       groups.map(group => {
         const name = grouping === 'programme' ? group.name : Number.isFinite(Number(group.name)) ? ui.money(Number(group.name)) : group.name;
+        const nearLossLimit = data.demo === false ? group.nearTraderLossLimit : group.highRisk;
         const action = ' data-action="account-group" data-group="' + grouping + '" data-value="' + ui.escape(group.name) + '"';
         return '<tr><td><button class="table-link account-group-name"' + action + '><span class="group-icon">' + ui.icon(grouping === 'programme' ? 'layers' : 'wallet', 16) +
           '</span>' + ui.escape(name) + '</button></td><td class="numeric"><strong>' + ui.number(group.accounts) + '</strong><span class="account-count-note">' +
@@ -2660,7 +2661,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
           (group.realizedPnl < 0 ? 'negative' : 'positive') + '">' + signed(ui, group.realizedPnl) + '</td><td class="numeric ' +
           (group.openPnl < 0 ? 'negative' : 'positive') + '">' + signed(ui, group.openPnl) + '</td><td class="numeric">' + ui.money(group.payoutAccrued) +
           '</td><td class="numeric">' + ui.money(data.demo===false?group.awaitingPayment:group.approvedPayouts) + '</td><td class="numeric">' +
-          (group.highRisk ? ui.badge(String(group.highRisk), 'warning') : '<span class="muted">0</span>') + '</td><td><button class="icon-button"' + action +
+          (nearLossLimit ? ui.badge(String(nearLossLimit), 'warning') : '<span class="muted">0</span>') + '</td><td><button class="icon-button"' + action +
           ' aria-label="View ' + ui.escape(name) + ' accounts">' + ui.icon('chevron-right', 16) + '</button></td></tr>';
       }).join('') + '</tbody></table></div>';
   }
@@ -6969,14 +6970,27 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     return Object.keys(defaultRules).find(key => label === key.toLowerCase() || label.startsWith(key.toLowerCase())) || '';
   }
 
+  function ruleForAccount(account, ctx, programmeRules) {
+    if (!ctx.data.productionQuality) return programmeRules[account.programme] || {mode:'unconfigured',limit:40};
+    const type = account.consistencyType;
+    const knownType = type === undefined || ['TopDayProfit', 'BestWorstDayProfit'].includes(type);
+    const limit = Number(account.consistencyLimit);
+    return knownType && validScore(account.consistencyLimit) && limit > 0 && limit <= 100
+      ? {mode:'applies',limit} : {mode:'unconfigured',limit:null};
+  }
+
   function rulesFor(ctx) {
     const production=!!ctx.data.productionQuality;
+    const liveRules = new Map();
+    if (production) (ctx.data.accounts || []).forEach(account => {
+      const rule = ruleForAccount(account, ctx);
+      if (rule.mode === 'applies' && !liveRules.has(account.programme)) liveRules.set(account.programme, rule);
+    });
     const source = ctx.local.consistencyRules || {};
     const rules = {};
     ctx.data.programmes.forEach(programme => {
       if(production){
-        const limits=(ctx.data.accounts||[]).filter(account=>account.programme===programme&&validScore(account.consistencyLimit)&&Number(account.consistencyLimit)>=1&&Number(account.consistencyLimit)<=100).map(account=>Number(account.consistencyLimit));
-        rules[programme]=limits.length?{mode:'applies',limit:limits[0]}:{mode:'unconfigured',limit:40};
+        rules[programme]=liveRules.get(programme) || {mode:'unconfigured',limit:40};
         return;
       }
       const fallback = defaultRules[programmeFamilyFor(programme,ctx)] || {mode:'unconfigured',limit:40};
@@ -6999,8 +7013,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const excluded = {unconfigured:[],notApplicable:[],nonPositive:[],missing:[]};
     const accounts = [];
     scoped.forEach(account => {
-      const recordedLimit=validScore(account.consistencyLimit)&&Number(account.consistencyLimit)>=1&&Number(account.consistencyLimit)<=100?Number(account.consistencyLimit):null;
-      const rule = ctx.data.productionQuality&&recordedLimit!==null?{mode:'applies',limit:recordedLimit}:rules[account.programme] || {mode:'unconfigured',limit:40};
+      const rule = ruleForAccount(account, ctx, rules);
       if(rule.mode === 'unconfigured'){excluded.unconfigured.push(account);return;}
       if(rule.mode === 'none'){excluded.notApplicable.push(account);return;}
       if(!Number.isFinite(Number(account.realizedPnl)) || Number(account.realizedPnl) <= 0){excluded.nonPositive.push(account);return;}
@@ -7118,7 +7131,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   function accountSummary(accountId,ctx) {
     const account=ctx.data.accounts.find(row => String(row.id) === String(accountId));
     if(!account)return null;
-    const rule=rulesFor(ctx)[account.programme] || {mode:'unconfigured',limit:40};
+    const rule=ruleForAccount(account, ctx, ctx.data.productionQuality ? null : rulesFor(ctx));
     const score=validScore(account.consistency) ? Number(account.consistency) : null;
     const applicable=rule.mode==='applies',meaningful=applicable && Number(account.realizedPnl)>0 && score!==null && account.status==='Active' && account.stage==='Funded';
     const within=meaningful ? score<rule.limit : null,near=meaningful ? within && score>=rule.limit*.8 : false;
@@ -7126,7 +7139,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     return {applicability:rule.mode,mode:rule.mode,score,limit:rule.limit,status,meaningful,within,near,above:meaningful ? !within : false,snapshot:ctx.data.asOf || '2026-10-25'};
   }
 
-  window.BIPayoutConsistency={defaultRules,getReport,render,detail,onAction,onChange,exportRows,accountSummary};
+  window.BIPayoutConsistency={defaultRules,getReport,render,detail,onAction,onChange,exportRows,accountSummary,ruleForAccount};
 })();
 
 </script>
@@ -7276,14 +7289,17 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   function lossLimit(account, kind, balance) {
     const limit = number(account[kind === 'daily' ? 'dailyDrawdownLimit' : 'maxDrawdownLimit']);
     const used = number(account[kind === 'daily' ? 'dailyDrawdownUsed' : 'maxDrawdownUsed']);
-    const available = balance !== null && balance > 0 && limit !== null && limit > 0 && used !== null && used >= 0;
-    if (!available) return {kind,label:kind === 'daily' ? 'Daily' : 'Maximum',available:false,limit,used,remaining:null,remainingPct:null,near:null};
-    const remaining = round(limit - used), remainingPct = remaining / balance * 100;
-    return {kind,label:kind === 'daily' ? 'Daily' : 'Maximum',available:true,limit,used,remaining,remainingPct,near:remaining <= balance * .02 + 1e-8};
+    const label = kind === 'daily' ? 'Daily' : 'Maximum';
+    const warehouse = Object.hasOwn(account, 'drawdownEquity');
+    const legacyAvailable = limit !== null && limit > 0 && used !== null && used >= 0;
+    const headroom = warehouse ? number(account[kind === 'daily' ? 'dailyHeadroom' : 'maxHeadroom'])
+      : legacyAvailable ? round(limit - used) : null;
+    if (!(balance > 0) || headroom === null) return {kind,label,available:false,limit,used,remaining:null,remainingPct:null,near:null};
+    return {kind,label,available:true,limit,used,remaining:headroom,remainingPct:headroom / balance * 100,near:headroom <= balance * .02 + 1e-8};
   }
 
   function consistencyFor(account, ctx, rules) {
-    const rule = rules[account.programme] || {mode:'unconfigured',limit:null};
+    const rule = window.BIPayoutConsistency.ruleForAccount(account,ctx,rules);
     const base = {mode:rule.mode,limit:number(rule.limit),score:number(account.consistency),clear:false,passed:false,exempt:false,assessed:false,code:'unassessed',label:'Not assessed',note:''};
     if (account.stage !== 'Funded') return {...base,code:'stage',label:'Outside funded scope',note:'The shared consistency setup currently covers funded accounts.'};
     if (rule.mode === 'none') return {...base,clear:true,exempt:true,code:'none',label:'No rule applies',note:'Explicitly configured as not applicable to this funded programme.'};
@@ -7588,7 +7604,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     }));
   }
 
-  window.BIAccountAnalytics = {render,getReport,onAction,onChange,detail,methodDetail,exportRows};
+  window.BIAccountAnalytics = {render,getReport,onAction,onChange,detail,methodDetail,exportRows,lossLimit};
 })();
 
 </script>

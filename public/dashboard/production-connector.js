@@ -542,7 +542,7 @@
         var groups = {};
         data.filterAccounts(filters).forEach(function (row) {
         var name = row[key];
-        if (!groups[name]) groups[name] = { name: name, accounts: 0, active: 0, funded: 0, breached: 0, netSales: 0, contribution: null, realizedPnl: 0, openPnl: 0, payoutAccrued: 0, approvedPayouts: 0, awaitingPayment: 0, highRisk: 0 };
+        if (!groups[name]) groups[name] = { name: name, accounts: 0, active: 0, funded: 0, breached: 0, netSales: 0, contribution: null, realizedPnl: 0, openPnl: 0, payoutAccrued: 0, approvedPayouts: 0, awaitingPayment: 0, highRisk: 0, nearTraderLossLimit: 0 };
         var group = groups[name], order = orderMap[row.orderId];
         group.accounts += 1;
         if (row.status === 'Active') group.active += 1;
@@ -555,6 +555,11 @@
         group.approvedPayouts += Number(row.payoutApproved) || 0;
         group.awaitingPayment = group.awaitingPayment === null || row.awaitingPayment == null ? null : group.awaitingPayment + row.awaitingPayment;
         if (row.status === 'Active' && row.riskLevel === 'High') group.highRisk += 1;
+        if (row.status === 'Active' && ['Evaluation', 'Passed', 'Funded'].includes(row.stage)) {
+          const analytics = window.BIAccountAnalytics;
+          const balance = row.initialBalance;
+          if (analytics.lossLimit(row, 'daily', balance).near || analytics.lossLimit(row, 'maximum', balance).near) group.nearTraderLossLimit += 1;
+        }
         });
         return Object.keys(groups).map(function (keyName) { return groups[keyName]; });
       });
@@ -853,8 +858,11 @@
       return Object.assign(account, {
         payoutAccrued: released.estimatedWithdrawable,
         payoutApproved: released.pendingPayout,
-        consistency: released.consistencyActual,
-        consistencyLimit: released.consistencyRequired,
+        // Older snapshots predate the account-level rule and score fields.
+        ...(!Object.hasOwn(account, "consistencyType") ? {
+          consistency: released.consistencyActual,
+          consistencyLimit: released.consistencyRequired
+        } : {}),
         tradingDays: released.tradingDaysActual,
         tradingDaysRequired: released.tradingDaysRequired,
         withdrawableStatus: released.primaryStatus,
