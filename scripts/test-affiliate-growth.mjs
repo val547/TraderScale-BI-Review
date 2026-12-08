@@ -12,6 +12,9 @@ const testWindow = {
   },
   BIRiskRadarData: null,
 };
+const ownerModule = html.match(/<script data-source="owner-affiliates\.js">([\s\S]*?)<\/script>/);
+assert.ok(ownerModule);
+new Function("window", ownerModule[1])(testWindow);
 new Function("window", match[1])(testWindow);
 
 const affiliates = Array.from({ length: 79 }, (_, index) => ({
@@ -74,4 +77,41 @@ assert.equal(report.getReport(context).chartRows.length, 10, "column filters mus
 report.onAction("affgrowth-clear-columns", { dataset: {} }, context);
 assert.equal(report.getReport(context).rows.length, 79);
 
-console.log("affiliate growth regression: 79 partners, commission reconciliation and independent chart filter passed");
+const mixedPartner = {id:"mixed",name:"Mixed partner"};
+const purchase = (id, date, type, country="US") => ({id:"store:"+id,date,affiliateId:mixedPartner.id,affiliateTrafficType:type,
+  customerId:id,country,programme:"Speedy",accountSize:100000,channel:"Affiliate",grossSales:100,netSales:100,status:"completed"});
+const mixedOrders = [purchase("coverage","2026-09-01","traditional"),purchase("prior-fast","2026-11-04","fast-track"),
+  purchase("late-prior","2026-11-29","fast-track"),purchase("current-fast","2026-12-03","fast-track"),
+  purchase("current-other","2026-12-03","traditional"),purchase("current-intl","2026-12-03","fast-track","GB")];
+const mixedComponents = mixedOrders.map(o=>({...o,orderId:o.id.split(":")[1],storeId:"store",channel:undefined,
+  componentType:"revenue",allocationBucket:"attributed",amount:100}));
+const mixedContext = {data:{demo:false,asOf:"2026-12-08",orders:mixedOrders,affiliates:[mixedPartner],affiliatePnl:mixedComponents,
+  productionQuality:{affiliatePnlReady:true}},local:{affgrowthType:"traditional"},
+  filters:{country:"US",programme:"Speedy",size:"100000",channel:"Fast Track"},ui:{escape:String,number:String,money:v=>"$"+v,
+  icon:()=>"",badge:()=>""}};
+testWindow.BIProductionConnector.dateRange=()=>["2026-12-01","2026-12-08"];
+const fast=report.getReport(mixedContext);
+assert.deepEqual(fast.windows.prior,["2026-11-01","2026-11-08"]);
+assert.equal(fast.totals.orders,1);
+assert.equal(fast.previous.orders,1);
+assert.equal(fast.chartRows[0].trafficLabel,"Fast Track");
+assert.equal(fast.growth.series.reduce((n,d)=>n+d.current.netSales,0),100);
+assert.deepEqual(report.exportRows(mixedContext).map(o=>[o.AffiliateType,o.PriorStart,o.PriorEnd]),[["Fast Track","2026-11-01","2026-11-08"]]);
+report.onAction("affgrowth-type",{dataset:{value:"traditional"}},mixedContext);
+assert.equal(mixedContext.filters.channel,"Affiliate");
+assert.equal(report.getReport(mixedContext).chartRows[0].trafficLabel,"Prop firm affiliates");
+assert.equal(report.getReport(mixedContext).totals.orders,1);
+report.onAction("affgrowth-type",{dataset:{value:"all"}},mixedContext);
+assert.equal(mixedContext.filters.channel,"all");
+assert.equal(report.getReport(mixedContext).chartRows[0].trafficLabel,"Multiple traffic types");
+testWindow.BIProductionConnector.dateRange=()=>["2026-11-01","2026-11-30"];
+const fullMonth=report.getReport(mixedContext);
+assert.deepEqual(fullMonth.windows.prior,["2026-10-01","2026-10-31"]);
+assert.equal(fullMonth.growth.series.at(-1).priorDate,"2026-10-31");
+assert.equal(fullMonth.growth.series.at(-1).current,null);
+assert.match(report.growthDetail("netSales",mixedContext).html,/31 Oct/);
+assert.match(report.render(mixedContext),/1–31 Oct 2026/);
+testWindow.BIProductionConnector.state.dateAllTime=true;
+assert.equal(report.exportRows(mixedContext)[0].PriorStart,null);
+
+console.log("Affiliate chart, traffic scope, same calendar dates and export checks passed.");

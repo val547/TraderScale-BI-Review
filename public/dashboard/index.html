@@ -3200,11 +3200,13 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     });
   }
   function getAffiliateReport(ctx) {
-    const l=defaults(ctx.local), all=normalise(ctx), affiliateOrders=uniqueAffiliateOrders(all.filter(o=>o.affiliateId));
-    const type=['overview','fast-track','traditional','offers'].includes(l.econAffType)?l.econAffType:'overview';
+    const l=defaults(ctx.local), channelScope=window.BIAffiliateGrowth?.trafficForChannel(ctx.filters.channel);
+    const scopedFilters=channelScope?{...ctx.filters,channel:'all'}:ctx.filters;
+    const all=normalise({...ctx,filters:scopedFilters}), affiliateOrders=uniqueAffiliateOrders(all.filter(o=>o.affiliateId));
+    const type=l.econAffType==='offers'?'offers':channelScope||(['fast-track','traditional'].includes(l.econAffType)?l.econAffType:'overview');
     const mode=type==='offers'?'promotions':type==='overview'?'overview':['partners','codes','links'].includes(l.econAffView)?l.econAffView:'partners';
     if(ctx.data.productionQuality&&ctx.data.productionQuality.affiliatePnlReady&&typeof ctx.data.getAffiliates==='function'){
-      const liveRowsFor=traffic=>ctx.data.getAffiliates(ctx.filters,undefined,traffic).map(affiliate=>{
+      const liveRowsFor=traffic=>ctx.data.getAffiliates(scopedFilters,undefined,traffic).map(affiliate=>{
         const rawOrders=affiliateOrders.filter(order=>order.affiliateId===affiliate.id&&(!traffic||trafficType(order,ctx.data)===traffic));
         const repeatOrders=Math.max(0,affiliate.orders-affiliate.newCustomers);
         return {...affiliate,id:affiliate.id,name:affiliate.name,partnerId:affiliate.id,partnerName:affiliate.name,kind:'partner',initials:affiliate.initials,
@@ -3443,7 +3445,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   }
   function onAction(action,el,ctx) {
     const l=defaults(ctx.local), d=el.dataset;
-    if(action==='econ-aff-type'&&['overview','fast-track','traditional','offers'].includes(d.value)){l.econAffType=d.value;l.econAffView=d.value==='traditional'?'codes':'partners';l.econAffSearch='';return {rerender:true};}
+    if(action==='econ-aff-type'&&['overview','fast-track','traditional','offers'].includes(d.value)){if(d.value!=='offers'&&window.BIAffiliateGrowth)window.BIAffiliateGrowth.setTrafficScope(ctx,d.value==='overview'?'all':d.value);l.econAffType=d.value;l.econAffView=d.value==='traditional'?'codes':'partners';l.econAffSearch='';return {rerender:true};}
     if(action==='econ-aff-view'&&['partners','codes','links'].includes(d.value)){l.econAffView=d.value;l.econAffSearch='';return {rerender:true};}
     if(action==='econ-tab') {if(d.group==='affiliates'&&['partners','promotions'].includes(d.value)){l.econAffView=d.value;l.econAffSearch='';}else if(d.value==='programme'){backToProgrammes(ctx);}else if(['size','month'].includes(d.value)){l.econView=d.value;l.econSearch='';}return {rerender:true};}
     if(action==='econ-toggle-programme'&&l.econView==='programme'){
@@ -7710,11 +7712,17 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   }
   const commissionChange=(current,previous)=>previous&&current.commissions!==null&&previous.commissions!==null?round(current.commissions-previous.commissions):null;
 
+  const trafficForChannel=channel=>channel==='Fast Track'?'fast-track':channel==='Affiliate'?'traditional':null;
+  const channelForTraffic=traffic=>traffic==='fast-track'?'Fast Track':traffic==='traditional'?'Affiliate':'all';
+  function setTrafficScope(ctx,traffic){
+    if(traffic!=='all'||trafficForChannel(ctx.filters.channel))ctx.filters.channel=channelForTraffic(traffic);
+    Object.assign(ctx.local,{affgrowthType:traffic,econAffType:traffic==='all'?'overview':traffic,econAffView:'partners',affgrowthPage:0,affgrowthChartPage:0});
+  }
   function settingsFor(ctx){
     const l=ctx.local||{};
     return {
       dimension:dimensions.some(d=>d.key===l.affgrowthDimension)?l.affgrowthDimension:'partner',
-      trafficType:['all','fast-track','traditional'].includes(l.affgrowthType)?l.affgrowthType:'all',
+      trafficType:trafficForChannel(ctx.filters?.channel)||(['fast-track','traditional'].includes(l.affgrowthType)?l.affgrowthType:'all'),
       metric:['profit','netSales'].includes(l.affgrowthMetric)?l.affgrowthMetric:'profit',
       signal:['all','scale','decline','review','growing'].includes(l.affgrowthSignal)?l.affgrowthSignal:'all',
       search:String(l.affgrowthSearch||'').trim(),
@@ -7730,11 +7738,9 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const available=ctx.data.orders.map(o=>o.date).filter(Boolean).sort(),first=affiliateDates[0]||available[0],last=ctx.data.asOf||available[available.length-1];
     const production=window.BIProductionConnector;
     if(production&&production.state&&production.state.mode==='production'&&production.dateRange){
-      const current=production.dateRange(),count=Math.round((stamp(current[1])-stamp(current[0]))/DAY)+1;
-      const prior=[plus(current[0],-count),plus(current[0],-1)];
-      const comparable=prior[0]>=first&&prior[1]<=last;
-      return {period:'global',current,prior,comparable,currentLabel:short(current[0])+'–'+short(current[1]),priorLabel:short(prior[0])+'–'+short(prior[1]),first,last,
-        latestAffiliate:affiliateDates[affiliateDates.length-1]||'',reason:comparable?'Equal-length available periods':'Earlier comparison history is unavailable; no growth or drop-off is inferred.'};
+      const comparison=window.BIOwnerAffiliates.comparisonWindows(ctx,ctx.data.orders);
+      return {...comparison,period:'global',first:available[0]||comparison.current[0],last,
+        latestAffiliate:affiliateDates[affiliateDates.length-1]||''};
     }
     const period=(ctx.filters||{}).period||'mtd',endDate=new Date(stamp(last));
     let current,prior;
@@ -7765,14 +7771,15 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   function purchaseLedger(data){const seen=new Set();return (data.orders||[]).filter(order=>{const key=String(order.id||'');if(seen.has(key)||!successfulChallenge(order))return false;seen.add(key);return true;});}
   function growthFor(current,previous,windows,partners,data,componentsByDay){
     const activeNow=new Set(current.map(o=>o.affiliateId)),activeBefore=new Set(previous.map(o=>o.affiliateId));
-    const dayTotals=(rows,day)=>{const value=totals(rows,[day,day],new Map(),data,componentsByDay&&componentsByDay.get(day));return {active:distinct(rows,'affiliateId'),orders:value.orders,netSales:value.netSales,commissions:value.commissions,profit:value.profit};};
+    const dayTotals=(rows,day)=>{const value=totals(rows,[day,day],new Map(),data,componentsByDay?(componentsByDay.get(day)||[]):undefined);return {active:distinct(rows,'affiliateId'),orders:value.orders,netSales:value.netSales,commissions:value.commissions,profit:value.profit};};
     const currentDays=new Map(),priorDays=new Map();
     current.forEach(o=>{if(!currentDays.has(o.date))currentDays.set(o.date,[]);currentDays.get(o.date).push(o);});
     previous.forEach(o=>{if(!priorDays.has(o.date))priorDays.set(o.date,[]);priorDays.get(o.date).push(o);});
-    const days=Math.max(0,Math.round((stamp(windows.current[1])-stamp(windows.current[0]))/DAY)+1);
-    const series=Array.from({length:days},(_,index)=>{
-      const day=plus(windows.current[0],index),priorDate=windows.comparable?plus(windows.prior[0],index):null;
-      return {date:day,priorDate,current:dayTotals(currentDays.get(day)||[],day),previous:windows.comparable?dayTotals(priorDays.get(priorDate)||[],priorDate):null};
+    const count=range=>range?Math.max(0,Math.round((stamp(range[1])-stamp(range[0]))/DAY)+1):0;
+    const currentDaysCount=count(windows.current),priorDaysCount=windows.comparable?count(windows.prior):0;
+    const series=Array.from({length:Math.max(currentDaysCount,priorDaysCount)},(_,index)=>{
+      const day=index<currentDaysCount?plus(windows.current[0],index):null,priorDate=index<priorDaysCount?plus(windows.prior[0],index):null;
+      return {date:day,priorDate,current:day?dayTotals(currentDays.get(day)||[],day):null,previous:priorDate?dayTotals(priorDays.get(priorDate)||[],priorDate):null};
     });
     const groups={
       now:partners.filter(p=>activeNow.has(p.affiliateId)),
@@ -7829,10 +7836,12 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
 
   function groupId(kind,affiliateId,country){return 'ag:'+encodeURIComponent(JSON.stringify([kind,affiliateId||'',country||'']));}
   function getReport(ctx){
-    const settings=settingsFor(ctx),windows=windowsFor(ctx),f=ctx.filters||{},data=ctx.data;
+    const settings=settingsFor(ctx),windows=windowsFor(ctx),data=ctx.data;
+    const f=trafficForChannel(ctx.filters?.channel)?{...ctx.filters,channel:'all'}:ctx.filters||{};
     const affiliates=new Map(data.affiliates.map(a=>[a.id,a])),firstPurchases=new Map(),ledger=purchaseLedger(data);
     ledger.forEach(o=>{if(!firstPurchases.has(o.customerId)||o.date<firstPurchases.get(o.customerId))firstPurchases.set(o.customerId,o.date);});
-    const typeFor=o=>o.affiliateTrafficType||(affiliates.get(o.affiliateId)||{}).trafficType||'traditional';
+    const orderLookup=new Map(data.orders.map(o=>[o.id,o]));
+    const typeFor=o=>o.affiliateTrafficType||affiliates.get(o.affiliateId)?.trafficType||(data.demo===false?'unrecorded':'traditional');
     const base=ledger.filter(o=>affiliates.has(o.affiliateId)&&matches(o,f)&&(settings.trafficType==='all'||typeFor(o)===settings.trafficType));
     const inRange=(rows,range)=>rows.filter(o=>o.date>=range[0]&&o.date<=range[1]);
     const current=inRange(base,windows.current),previous=windows.comparable?inRange(base,windows.prior):[];
@@ -7842,10 +7851,14 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const result={all:[],partner:new Map(),country:new Map(),pair:new Map(),byDay:new Map()};
       const add=(map,key,row)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(row);};
       data.affiliatePnl.forEach(row=>{
-        if(row.allocationBucket!=='attributed'||row.date<range[0]||row.date>range[1]||!affiliates.has(row.affiliateId)||!matches(row,f))return;
-        const affiliate=affiliates.get(row.affiliateId),traffic=row.affiliateTrafficType||(affiliate&&affiliate.trafficType)||'traditional';
+        if(row.allocationBucket!=='attributed'||row.date<range[0]||row.date>range[1]||!affiliates.has(row.affiliateId))return;
+        const order=orderLookup.get(String(row.storeId)+':'+String(row.orderId));
+        const dimensions={...row,channel:row.channel||order?.channel||'Affiliate'};
+        if(!matches(dimensions,f))return;
+        const traffic=typeFor({...dimensions,affiliateTrafficType:row.affiliateTrafficType||order?.affiliateTrafficType});
         if(settings.trafficType!=='all'&&traffic!==settings.trafficType)return;
-        result.all.push(row);add(result.partner,row.affiliateId,row);add(result.country,row.country,row);add(result.pair,row.affiliateId+'|'+row.country,row);add(result.byDay,row.date,row);
+        const component={...dimensions,affiliateTrafficType:traffic};
+        result.all.push(component);add(result.partner,component.affiliateId,component);add(result.country,component.country,component);add(result.pair,component.affiliateId+'|'+component.country,component);add(result.byDay,component.date,component);
       });
       return result;
     };
@@ -7860,8 +7873,9 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     };
     const currentGroups=groupIndex(current),priorGroups=groupIndex(previous);
     const rowsFor=(index,kind,affiliateId,country)=>kind==='partner'?(index.partner.get(affiliateId)||[]):kind==='country'?(index.country.get(country)||[]):kind==='partnerCountry'?(index.pair.get(affiliateId+'|'+country)||[]):index.all;
-    const relevant=[...current,...previous],orderLookup=new Map(data.orders.map(o=>[o.id,o]));
-    const activeAccounts=(data.accounts||[]).filter(a=>a.status==='Active'&&matches(a,f)).map(a=>({account:a,order:orderLookup.get(a.orderId)})).filter(x=>x.order&&affiliates.has(x.order.affiliateId)&&(settings.trafficType==='all'||typeFor(x.order)===settings.trafficType));
+    const relevant=[...current,...previous,...(currentComponents?.all||[]),...(priorComponents?.all||[])];
+    const currentOrderIds=new Set(current.map(o=>o.id));
+    const activeAccounts=(data.accounts||[]).filter(a=>a.status==='Active'&&currentOrderIds.has(a.orderId)).map(a=>({account:a,order:orderLookup.get(a.orderId)}));
     const activeAccountGroups=groupIndex(activeAccounts.map(item=>Object.assign(item,{affiliateId:item.order.affiliateId,country:item.order.country})));
     const riskKey=JSON.stringify([(ctx.local||{}).radarRules||null,(ctx.local||{}).radarReviews||null]);let riskEntry=riskReportCache&&riskReportCache.get(data);
     if(!riskEntry||riskEntry.key!==riskKey){const value=window.BIRiskRadarData?window.BIRiskRadarData.getReport({...ctx,filters:{programme:'all',size:'all',country:'all',channel:'all'},local:{...ctx.local,radarScope:null,radarStatus:'all',radarPriority:'all',radarSearch:''}}):null;riskEntry={key:riskKey,value};if(riskReportCache)riskReportCache.set(data,riskEntry);}
@@ -7869,10 +7883,13 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const alertsByAccount=risk?risk.accountAlerts:{};
     const build=(kind,affiliateId,country)=>{
       const a=affiliates.get(affiliateId),currentRows=rowsFor(currentGroups,kind,affiliateId,country),priorRows=rowsFor(priorGroups,kind,affiliateId,country);
-       const c=totals(currentRows,windows.current,firstPurchases,data,componentsFor(currentComponents,kind,affiliateId,country)),p=windows.comparable?totals(priorRows,windows.prior,firstPurchases,data,componentsFor(priorComponents,kind,affiliateId,country)):null;
+      const currentCosts=componentsFor(currentComponents,kind,affiliateId,country),priorCosts=componentsFor(priorComponents,kind,affiliateId,country);
+      const c=totals(currentRows,windows.current,firstPurchases,data,currentCosts),p=windows.comparable?totals(priorRows,windows.prior,firstPurchases,data,priorCosts):null;
       const accounts=rowsFor(activeAccountGroups,kind,affiliateId,country).map(x=>x.account),alerts=[...new Map(accounts.flatMap(account=>(alertsByAccount[account.id]||[])).map(alert=>[alert.id,alert])).values()];
       const salesChange=windows.comparable&&p.netSales>0?(c.netSales-p.netSales)/p.netSales*100:null;
-      const rowTypes=[...new Set([...c.rawOrders,...(p?p.rawOrders:[])].map(typeFor))],commonType=rowTypes.length===1?rowTypes[0]:rowTypes.length>1?'all':a?.trafficType||(data.demo===false?'unrecorded':'traditional');
+      const typeRows=[...currentRows,...priorRows,...(currentCosts||[]),...(priorCosts||[])];
+      const rowTypes=new Set(typeRows.map(typeFor).filter(type=>Boolean(typeLabels[type])));
+      const commonType=settings.trafficType!=='all'?settings.trafficType:rowTypes.size===1?rowTypes.values().next().value:rowTypes.size>1?'all':a?.trafficType||(data.demo===false?'unrecorded':'traditional');
       const row={id:groupId(kind,affiliateId,country),kind,affiliateId:affiliateId||'',country:country||'',name:kind==='country'?country:kind==='partnerCountry'?a.name+' · '+country:a.name,
         partnerName:a?a.name:'',trafficType:commonType,trafficLabel:commonType==='all'?'Multiple traffic types':typeLabels[commonType]||'Traffic type unavailable',
         current:c,previous:p,comparable:windows.comparable,salesChange,profitChange:windows.comparable&&c.profit!==null&&p.profit!==null?round(c.profit-p.profit):null,commissionChange:commissionChange(c,p),
@@ -7895,7 +7912,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const scaleCandidates=partners.filter(row=>row.decision.key==='scale').sort((a,b)=>b.profit-a.profit),decliners=partners.filter(row=>row.declining).sort((a,b)=>a.salesChange-b.salesChange);
     const geoCandidates=combinations.filter(row=>row.decision.key==='scale').sort((a,b)=>b.profit-a.profit);
     return {settings,windows,dimensions,rows,page,pageCount,pageRows:rows.slice(page*10,(page+1)*10),tableActions:[...new Set(groups.map(row=>row.decision.label))].sort(),chartRows:chartSorted.slice(chartPage*CHART_PAGE_SIZE,(chartPage+1)*CHART_PAGE_SIZE),chartPage,chartPageCount,chartTotal:chartSorted.length,
-      partners,geos,combinations,allGroups,growth:growthFor(current,previous,windows,partners,data,componentsByDay),totals:portfolio,previous:priorTotals,scaleCandidates,decliners,geoCandidates,
+      partners,geos,combinations,allGroups,growth:growthFor(current,previous,windows,partners,data,liveComponents?componentsByDay:null),totals:portfolio,previous:priorTotals,scaleCandidates,decliners,geoCandidates,
       summary:{partners:partners.length,growing:partners.filter(r=>r.growing).length,declining:decliners.length,scale:scaleCandidates.length,profit:portfolio.profit,profitChange:priorTotals&&portfolio.profit!==null&&priorTotals.profit!==null?round(portfolio.profit-priorTotals.profit):null,commissions:portfolio.commissions,commissionChange:commissionChange(portfolio,priorTotals)},
       thresholds:defaultThresholds,snapshot:data.asOf};
   }
@@ -7931,16 +7948,17 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   ];
   function axisMoney(value){const a=Math.abs(value),sign=value<0?'−':'';return sign+'$'+(a>=1000000?(a/1000000).toFixed(1)+'m':a>=1000?(a/1000).toFixed(a>=10000?0:1)+'k':Math.round(a));}
   function trendSvg(ctx,r,metric){
-    const u=ctx.ui,series=r.growth.series,values=series.flatMap(d=>[d.current[metric.key],...(d.previous?[d.previous[metric.key]]:[])]).filter(value=>value!==null);
+    const u=ctx.ui,series=r.growth.series,values=series.flatMap(d=>[d.current?.[metric.key],...(d.previous?[d.previous[metric.key]]:[])]).filter(Number.isFinite);
     const left=40,right=286,top=13,bottom=116,min=metric.key==='active'?0:Math.min(0,...values),max=Math.max(metric.key==='active'?1:1,...values),span=max-min;
     const x=i=>left+(right-left)*(series.length===1?.5:i/(series.length-1)),y=v=>bottom-(v-min)/span*(bottom-top);
     const format=v=>metric.key==='active'?String(Math.round(v)):axisMoney(v),ticks=(metric.key==='active'?[0,Math.round(max/2),max]:[min,(min+max)/2,max]).filter((value,index,all)=>all.indexOf(value)===index);
     const line=(key,cls)=>{let connected=false;const path=series.map((d,i)=>{const value=d[key]&&d[key][metric.key];if(value==null){connected=false;return '';}const command=connected?'L':'M';connected=true;return command+x(i).toFixed(2)+','+y(value).toFixed(2);}).join(' ');return '<path class="'+cls+'" d="'+path+'"/>';};
-    const tip=d=>short(d.date)+': '+(metric.key==='active'?u.number(d.current.active)+' active affiliates':amount(u,d.current[metric.key]))+(d.previous?'; '+short(d.priorDate)+': '+(metric.key==='active'?u.number(d.previous.active)+' active affiliates':amount(u,d.previous[metric.key])):'');
+    const formatPoint=(day,point)=>short(day)+': '+(metric.key==='active'?u.number(point.active)+' active affiliates':amount(u,point[metric.key]));
+    const tip=d=>[d.current?formatPoint(d.date,d.current):'',d.previous?formatPoint(d.priorDate,d.previous):''].filter(Boolean).join('; ');
     const labels=[0,Math.floor((series.length-1)/2),series.length-1].filter((v,i,all)=>all.indexOf(v)===i);
     const inspection = window.BIChartHover?.hitAreas(series,x,left,right,top,bottom,tip,u.escape) || '';
-    const bars=metric.key==='active'?series.map((d,i)=>{const width=Math.min(9,Math.max(2,(right-left)/Math.max(1,series.length)*.65));return '<rect class="afg-trend-bar" x="'+(x(i)-width/2).toFixed(2)+'" y="'+y(d.current.active).toFixed(2)+'" width="'+width.toFixed(2)+'" height="'+Math.max(0,bottom-y(d.current.active)).toFixed(2)+'" rx="1.5"><title>'+u.escape(tip(d))+'</title></rect>';}).join(''):line('current','afg-trend-current');
-    return '<svg class="afg-trend-svg" viewBox="0 0 304 145" role="img" aria-labelledby="afg-trend-title-'+metric.key+'"><title id="afg-trend-title-'+metric.key+'">'+u.escape(metric.unit+'; '+r.windows.currentLabel+(r.windows.comparable?' compared with '+r.windows.priorLabel:'; comparison unavailable'))+'</title>'+ticks.map(value=>'<line class="afg-trend-gridline" x1="'+left+'" x2="'+right+'" y1="'+y(value)+'" y2="'+y(value)+'"/><text class="afg-trend-axis" x="'+(left-7)+'" y="'+(y(value)+3)+'" text-anchor="end">'+format(value)+'</text>').join('')+(min<0?'<line class="afg-trend-zero" x1="'+left+'" x2="'+right+'" y1="'+y(0)+'" y2="'+y(0)+'"/>':'')+bars+(r.windows.comparable?line('previous','afg-trend-prior'):'')+(metric.key==='active'?'':series.map((d,i)=>d.current[metric.key]===null?'':'<circle class="afg-trend-point" cx="'+x(i).toFixed(2)+'" cy="'+y(d.current[metric.key]).toFixed(2)+'" r="2.2"><title>'+u.escape(tip(d))+'</title></circle>').join(''))+labels.map(i=>'<text class="afg-trend-axis" x="'+x(i)+'" y="136" text-anchor="'+(i===0?'start':i===series.length-1?'end':'middle')+'">'+u.escape(short(series[i].date))+'</text>').join('')+inspection+'</svg>';
+    const bars=metric.key==='active'?series.map((d,i)=>{if(!d.current)return '';const width=Math.min(9,Math.max(2,(right-left)/Math.max(1,series.length)*.65));return '<rect class="afg-trend-bar" x="'+(x(i)-width/2).toFixed(2)+'" y="'+y(d.current.active).toFixed(2)+'" width="'+width.toFixed(2)+'" height="'+Math.max(0,bottom-y(d.current.active)).toFixed(2)+'" rx="1.5"><title>'+u.escape(tip(d))+'</title></rect>';}).join(''):line('current','afg-trend-current');
+    return '<svg class="afg-trend-svg" viewBox="0 0 304 145" role="img" aria-labelledby="afg-trend-title-'+metric.key+'"><title id="afg-trend-title-'+metric.key+'">'+u.escape(metric.unit+'; '+r.windows.currentLabel+(r.windows.comparable?' compared with '+r.windows.priorLabel:'; comparison unavailable'))+'</title>'+ticks.map(value=>'<line class="afg-trend-gridline" x1="'+left+'" x2="'+right+'" y1="'+y(value)+'" y2="'+y(value)+'"/><text class="afg-trend-axis" x="'+(left-7)+'" y="'+(y(value)+3)+'" text-anchor="end">'+format(value)+'</text>').join('')+(min<0?'<line class="afg-trend-zero" x1="'+left+'" x2="'+right+'" y1="'+y(0)+'" y2="'+y(0)+'"/>':'')+bars+(r.windows.comparable?line('previous','afg-trend-prior'):'')+(metric.key==='active'?'':series.map((d,i)=>d.current?.[metric.key]==null?'':'<circle class="afg-trend-point" cx="'+x(i).toFixed(2)+'" cy="'+y(d.current[metric.key]).toFixed(2)+'" r="2.2"><title>'+u.escape(tip(d))+'</title></circle>').join(''))+labels.map(i=>'<text class="afg-trend-axis" x="'+x(i)+'" y="136" text-anchor="'+(i===0?'start':i===series.length-1?'end':'middle')+'">'+u.escape(series[i].date?short(series[i].date):'')+'</text>').join('')+inspection+'</svg>';
   }
   function growthCharts(ctx,r){
     const u=ctx.ui,g=r.growth;
@@ -7952,7 +7970,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   function growthDetail(metricKey,ctx){
     const r=getReport(ctx),u=ctx.ui,metric=growthMetrics.find(m=>m.key===metricKey);if(!metric)return null;
     const format=value=>value==null?'Unavailable':metric.key==='active'?u.number(value):u.money(value);
-    return {title:metric.title+' · daily figures',subtitle:r.windows.currentLabel+(r.windows.comparable?' vs '+r.windows.priorLabel:' · comparison unavailable'),html:'<p class="afg-trend-detail-note">'+u.escape(metric.unit)+'. The comparison is aligned by day within the two equal-length windows. '+(metric.key==='active'?'Each affiliate is counted once per day; period totals count each affiliate once across the entire window.':'Daily amounts sum to the selected period total and use the same affiliate ledger as the performance table.')+'</p><div class="table-wrap"><table class="data-table afg-daily-table"><thead><tr><th>Current date</th><th class="numeric">'+(metric.key==='active'?'Active affiliates':'Current · USD')+'</th><th>Comparison date</th><th class="numeric">Prior'+(metric.key==='active'?'':' · USD')+'</th></tr></thead><tbody>'+r.growth.series.map(d=>'<tr><td>'+u.escape(short(d.date))+'</td><td class="numeric">'+format(d.current[metric.key])+'</td><td>'+u.escape(d.priorDate?short(d.priorDate):'Unavailable')+'</td><td class="numeric">'+format(d.previous?d.previous[metric.key]:null)+'</td></tr>').join('')+'</tbody></table></div><p class="afg-trend-detail-note">Programme, account size, country, channel and affiliate traffic-type filters apply. Partner-table search and signal filters do not alter these overall trend charts. Paid purchases later refunded or charged back still show the original sale activity; sales adjustments reduce net sales and profit.</p>',footer:'<button class="btn btn-secondary" data-action="close-overlay">Close</button>'};
+    return {title:metric.title+' · daily figures',subtitle:r.windows.currentLabel+(r.windows.comparable?' vs '+r.windows.priorLabel:' · comparison unavailable'),html:'<p class="afg-trend-detail-note">'+u.escape(metric.unit)+'. The comparison is aligned by day within the selected and previous calendar periods. '+(metric.key==='active'?'Each affiliate is counted once per day; period totals count each affiliate once across the entire window.':'Daily amounts sum to the selected period total and use the same affiliate ledger as the performance table.')+'</p><div class="table-wrap"><table class="data-table afg-daily-table"><thead><tr><th>Current date</th><th class="numeric">'+(metric.key==='active'?'Active affiliates':'Current · USD')+'</th><th>Comparison date</th><th class="numeric">Prior'+(metric.key==='active'?'':' · USD')+'</th></tr></thead><tbody>'+r.growth.series.map(d=>'<tr><td>'+u.escape(d.date?short(d.date):'—')+'</td><td class="numeric">'+format(d.current?.[metric.key]??null)+'</td><td>'+u.escape(d.priorDate?short(d.priorDate):'Unavailable')+'</td><td class="numeric">'+format(d.previous?d.previous[metric.key]:null)+'</td></tr>').join('')+'</tbody></table></div><p class="afg-trend-detail-note">Programme, account size, country, channel and affiliate traffic-type filters apply. Partner-table search and signal filters do not alter these overall trend charts. Paid purchases later refunded or charged back still show the original sale activity; sales adjustments reduce net sales and profit.</p>',footer:'<button class="btn btn-secondary" data-action="close-overlay">Close</button>'};
   }
   function activityDetail(kind,ctx){
     const r=getReport(ctx),u=ctx.ui,groups={now:['Active this period','At least one successful paid challenge sale in the current window.'],both:['Active in both periods','At least one successful paid challenge sale in each comparison window.'],onlyNow:['Active only in the current period','Sales in the current window, but none in the comparison window. These may be returning or newly active partners; the data does not establish a recruitment date.'],stopped:['No sales in the current period','Sales in the comparison window, but no successful paid challenge sale in the current window. Check whether the partner has paused promotion or needs support.']},definition=groups[kind],rows=r.growth.groups[kind];
@@ -8064,7 +8082,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     if(action==='affgrowth-detail'){l.affgrowthDetailPage=0;return {detail:detail(d.id,ctx)};}
     if(action==='affgrowth-detail-page'){l.affgrowthDetailPage=Math.max(0,Math.floor(num(d.value)));return {detail:detail(d.id,ctx)};}
     if(action==='affgrowth-period'&&['7d','mtd'].includes(d.value)){ctx.filters.period=d.value;l.affgrowthPage=0;l.affgrowthChartPage=0;return {rerender:true};}
-    if(action==='affgrowth-type'&&['all','fast-track','traditional'].includes(d.value)){l.affgrowthType=d.value;l.affgrowthPage=0;l.affgrowthChartPage=0;}
+    if(action==='affgrowth-type'&&['all','fast-track','traditional'].includes(d.value)){setTrafficScope(ctx,d.value);}
     else if(action==='affgrowth-dimension'&&dimensions.some(x=>x.key===d.value)){l.affgrowthDimension=d.value;l.affgrowthPage=0;l.affgrowthChartPage=0;}
     else if(action==='affgrowth-signal'){l.affgrowthSignal=d.value;l.affgrowthDimension='partner';l.affgrowthPage=0;}
     else if(action==='affgrowth-page')l.affgrowthPage=Math.max(0,Math.floor(num(d.value)));
@@ -8091,13 +8109,13 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     return {rerender:true};
   }
   function exportRows(ctx){const r=getReport(ctx);return r.rows.map(row=>({Group:row.name,View:row.kind,AffiliateId:row.affiliateId,AffiliateType:row.trafficLabel,CustomerCountry:row.country,
-    CurrentStart:r.windows.current[0],CurrentEnd:r.windows.current[1],ComparisonAvailable:r.windows.comparable,PriorStart:r.windows.prior[0],PriorEnd:r.windows.prior[1],
+    CurrentStart:r.windows.current[0],CurrentEnd:r.windows.current[1],ComparisonAvailable:r.windows.comparable,PriorStart:r.windows.prior?.[0]||null,PriorEnd:r.windows.prior?.[1]||null,
     NetSalesUSD:row.netSales,PriorNetSalesUSD:row.previous?row.previous.netSales:null,SalesChangePercent:row.salesChange==null?null:round(row.salesChange),ProfitBeforeOverheadsUSD:row.profit,PriorProfitBeforeOverheadsUSD:row.previous?row.previous.profit:null,ProfitChangeUSD:row.profitChange,MarginPercent:row.margin==null?null:round(row.margin),
     Orders:row.orders,PriorOrders:row.previous?row.previous.orders:null,DistinctCustomers:row.current.customers,NewCustomers:row.current.newCustomers,ExistingCustomers:row.current.existingCustomers,
     CommissionUSD:row.current.commissions,EarnedCommissionUSD:row.current.commissions,PriorEarnedCommissionUSD:row.previous?row.previous.commissions:null,CommissionChangeUSD:row.commissionChange,CommissionCoverageComplete:row.current.commissionComplete,CommissionRecordedOrders:row.current.commissionRecordedOrders,CommissionMissingOrders:row.current.commissionMissingOrders,PriorCommissionCoverageComplete:row.previous?row.previous.commissionComplete:null,PriorCommissionMissingOrders:row.previous?row.previous.commissionMissingOrders:null,CommissionBasis:'Recorded per-order commission by purchase date; retainers excluded; not a payment balance',SelectedProgramme:(ctx.filters||{}).programme||'all',SelectedAccountSize:(ctx.filters||{}).size||'all',SelectedCountry:(ctx.filters||{}).country||'all',SelectedChannel:(ctx.filters||{}).channel||'all',SelectedTrafficType:r.settings.trafficType,AllocatedRetainerAcquisitionUSD:row.current.retainers,ProcessingUSD:row.current.processing,PlatformUSD:row.current.platform,AllocatedRewardExpenseUSD:row.current.rewards,
     SuggestedAction:row.decision.label,Reason:row.decision.reason,ActiveLinkedGroupAlerts:row.activeAlerts.map(a=>a.id).join('; '),CurrentAlertAccounts:row.alertAccounts.length,
-    MinimumOrdersEachPeriod:r.thresholds.minOrders,MinimumScaleMarginPercent:r.thresholds.minMargin,MinimumScaleGrowthPercent:r.thresholds.growthPct,DropOffPercent:r.thresholds.dropPct,Snapshot:r.snapshot,FictionalDemo:true}));}
-  window.BIAffiliateGrowth={render,onAction,onChange,detail,commissionDetail,growthDetail,activityDetail,exportRows,getReport,settingsFor,windowsFor,defaultThresholds};
+    MinimumOrdersEachPeriod:r.thresholds.minOrders,MinimumScaleMarginPercent:r.thresholds.minMargin,MinimumScaleGrowthPercent:r.thresholds.growthPct,DropOffPercent:r.thresholds.dropPct,Snapshot:r.snapshot,FictionalDemo:ctx.data.demo!==false}));}
+  window.BIAffiliateGrowth={render,onAction,onChange,detail,commissionDetail,growthDetail,activityDetail,exportRows,getReport,settingsFor,windowsFor,trafficForChannel,channelForTraffic,setTrafficScope,defaultThresholds};
 })();
 
 </script>
@@ -9587,7 +9605,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const last = ctx.data.asOf || availableEnd || '2026-10-25';
     const production = window.BIProductionConnector && window.BIProductionConnector.state && window.BIProductionConnector.state.mode === 'production' ? window.BIProductionConnector.state : null;
     if (production) {
-      const current = production.dateAllTime ? [first || last, availableEnd || last] : [production.dateStart, production.dateEnd];
+      const current = window.BIProductionConnector.dateRange?.() || (production.dateAllTime ? [first || last, availableEnd || last] : [production.dateStart, production.dateEnd]);
       const fullMonth = current[0].endsWith('-01') && current[0].slice(0, 7) === current[1].slice(0, 7) && addDays(current[1], 1).endsWith('-01');
       const prior = production.dateAllTime ? null : fullMonth ? [monthBefore(current[0]), addDays(current[0], -1)] : current.map(monthBefore);
       const matchesDates = prior && (fullMonth || (current.every((day, index) => day.slice(8) === prior[index].slice(8)) &&
@@ -9847,7 +9865,8 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     if (action === 'owner-aff-detail') return { detail: detail(ctx, element.dataset.id) };
     if (action === 'owner-aff-open') {
       const settings = settingsFor(ctx);
-      Object.assign(ctx.local, { affiliatesView: 'growth', affgrowthType: settings.trafficType, affgrowthMetric: settings.metric, affgrowthSort: settings.metric,
+      window.BIAffiliateGrowth.setTrafficScope(ctx,settings.trafficType);
+      Object.assign(ctx.local, { affiliatesView: 'growth', affgrowthMetric: settings.metric, affgrowthSort: settings.metric,
         affgrowthDimension: 'partner', affgrowthSignal: 'all', affgrowthSearch: '', affgrowthPage: 0 });
       return { closeOverlay: true, navigate: 'affiliates' };
     }
@@ -9874,7 +9893,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       current_orders: row.current.orders, previous_orders: row.previous ? row.previous.orders : null }));
   }
 
-  window.BIOwnerAffiliates = { render, getReport, onAction, onChange, exportRows, renderPnl, exportPnl };
+  window.BIOwnerAffiliates = { render, getReport, comparisonWindows:windowsFor, onAction, onChange, exportRows, renderPnl, exportPnl };
 })();
 
 </script>
@@ -12144,6 +12163,7 @@ render();
 }
 function render(){
 const renderStarted=performance.now();
+if(page==='affiliates'&&filters.channel==='all')filters.channel=window.BIAffiliateGrowth.channelForTraffic(local.affgrowthType);
 if(D.demo!==false&&D.syncPayoutStates)D.syncPayoutStates(local.payoutStatuses);
 document.title='TraderScale BI Review · '+titles[page][0];document.getElementById('crumb').textContent=page==='overview'?'Overview':['cohort-pnl','affiliate-pnl','challenge-outcomes','affiliate-value','product-migration','growth-concentration','free-coupon-campaign','pricing','rebuy','updates','ltv','client-profit','journey','profitable-risk','risk-radar','payout-exposure','payout-consistency'].includes(page)?'Reports / '+titles[page][0]:titles[page][0];document.getElementById('page-title').textContent=titles[page][0];document.getElementById('page-description').textContent=titles[page][1];
 document.getElementById('eyebrow').textContent={'cohort-pnl':"ACQUISITION COHORT",'affiliate-pnl':"AFFILIATE ECONOMICS",'challenge-outcomes':"CHALLENGE PROGRESSION",'affiliate-value':"AFFILIATE CUSTOMER VALUE",'product-migration':"PRODUCT MIGRATION",'growth-concentration':"REVENUE CONCENTRATION",'free-coupon-campaign':"FREE COUPON CAMPAIGN",'client-profit':'LIFETIME CLIENT ECONOMICS',competitors:'MARKET WATCH & ACTIONS',pricing:'PRICE & PROFIT SCENARIOS','profitable-risk':'PROFITABLE CLIENT REVIEW',journey:'CUSTOMER LIFECYCLE',ltv:'CUSTOMER VALUE REPORT',marketing:'PAID MARKETING',reports:'REPORT LIBRARY',overview:'YOUR BUSINESS AT A GLANCE',revenue:'PRODUCT & CUSTOMER ECONOMICS',pipeline:'HISTORICAL PAYOUT ANALYSIS','risk-radar':'RULES & TRADING RISKS','payout-exposure':'CURRENT PAYOUT EXPOSURE','payout-consistency':'PAYOUT CONSISTENCY',affiliates:'ACQUISITION QUALITY',rebuy:'CUSTOMER RETURN BEHAVIOUR',accounts:'CURRENT ACCOUNT PERFORMANCE',updates:'BUSINESS CHANGE LOG',health:'METRIC CONFIDENCE',settings:'YOUR WORKSPACE'}[page];
@@ -12153,7 +12173,7 @@ document.querySelector('.demo-badge').textContent=D.demo===false?'LIVE DATA':'OF
 const noFilters=['challenge-outcomes','affiliate-value','product-migration','growth-concentration','free-coupon-campaign','health','settings','pricing','competitors','client-profit'].includes(page);if(['overview','ltv'].includes(page))filters.channel='all';
 const payoutSnapshotView=['risk-radar','payout-exposure','payout-consistency'].includes(page);const profitableRiskView=page==='profitable-risk';const retentionView=page==='journey'&&local.journeyView!=='portfolios';const accountAnalyticsView=page==='accounts'&&local.accountsTab!=='results';const monthlyRevenue=page==='revenue'&&['month','cohort'].includes(local.econView);
 document.getElementById('filters-row').hidden=noFilters;document.querySelector('.heading-actions').hidden=noFilters&&!['challenge-outcomes','affiliate-value','pricing','competitors','product-migration','growth-concentration','free-coupon-campaign'].includes(page);document.querySelector('.date-control').hidden=['challenge-outcomes','affiliate-value','product-migration','growth-concentration','free-coupon-campaign'].includes(page)||page==='ltv'||monthlyRevenue||page==='pipeline'||page==='pricing'||page==='competitors';
-document.getElementById('filters-row').innerHTML=filterControl('programme','programmes',D.programmes)+((retentionView||profitableRiskView||payoutSnapshotView||['accounts','revenue','affiliates','affiliate-pnl','cohort-pnl','pipeline','payouts','rebuy','updates','reports'].includes(page))?'<div class="filter-control"><label class="sr-only" for="filter-size">Account size</label><select id="filter-size" data-filter="size">'+option('all','All account sizes',filters.size)+D.accountSizes.map(n=>option(String(n),money(n),String(filters.size))).join('')+'</select></div>':'')+filterControl('country','countries',D.countries)+(['overview','ltv','affiliate-pnl'].includes(page)?'':filterControl('channel','channels',D.channels))+'<span class="currency-label">USD</span><div class="filter-tail">'+(Object.values(filters).some((v,i)=>i>0&&v!=='all')?'<button class="reset-filters" data-action="reset-filters">'+icon('x',13)+' Reset</button>':'')+'<span class="period-context">'+(monthlyRevenue?'First purchase filters · value through 25 Oct 2026':page==='ltv'?'Acquisition cohort · choose dates below':profitableRiskView?'Current trader portfolios · 25 Oct 2026':retentionView?'Current customer portfolios · 25 Oct 2026':page==='pipeline'?'Payouts & outcomes · choose dates below':payoutSnapshotView?'Current portfolio · 25 Oct 2026':page==='updates'?'Windows relative to the selected update':accountAnalyticsView?'Current active accounts · 25 Oct 2026':page==='accounts'?'Opened '+dateLabel():page==='rebuy'?'Breach cohort · '+dateLabel():dateLabel()+' · Dubai time')+'</span></div>';
+document.getElementById('filters-row').innerHTML=filterControl('programme','programmes',D.programmes)+((retentionView||profitableRiskView||payoutSnapshotView||['accounts','revenue','affiliates','affiliate-pnl','cohort-pnl','pipeline','payouts','rebuy','updates','reports'].includes(page))?'<div class="filter-control"><label class="sr-only" for="filter-size">Account size</label><select id="filter-size" data-filter="size">'+option('all','All account sizes',filters.size)+D.accountSizes.map(n=>option(String(n),money(n),String(filters.size))).join('')+'</select></div>':'')+filterControl('country','countries',D.countries)+(['overview','ltv','affiliate-pnl'].includes(page)?'':filterControl('channel','channels',page==='affiliates'&&D.demo===false?[...new Set([...D.channels,'Affiliate','Fast Track'])]:D.channels))+'<span class="currency-label">USD</span><div class="filter-tail">'+(Object.values(filters).some((v,i)=>i>0&&v!=='all')?'<button class="reset-filters" data-action="reset-filters">'+icon('x',13)+' Reset</button>':'')+'<span class="period-context">'+(monthlyRevenue?'First purchase filters · value through 25 Oct 2026':page==='ltv'?'Acquisition cohort · choose dates below':profitableRiskView?'Current trader portfolios · 25 Oct 2026':retentionView?'Current customer portfolios · 25 Oct 2026':page==='pipeline'?'Payouts & outcomes · choose dates below':payoutSnapshotView?'Current portfolio · 25 Oct 2026':page==='updates'?'Windows relative to the selected update':accountAnalyticsView?'Current active accounts · 25 Oct 2026':page==='accounts'?'Opened '+dateLabel():page==='rebuy'?'Breach cohort · '+dateLabel():dateLabel()+' · Dubai time')+'</span></div>';
 const periodSelect=document.getElementById('date-period'),snapshotPeriod=payoutSnapshotView||accountAnalyticsView||retentionView||profitableRiskView;if(periodSelect){periodSelect.innerHTML=snapshotPeriod?option('snapshot','Snapshot · 25 Oct 2026','snapshot'):page==='updates'?option('update','By update date','update'):option('mtd','1–25 Oct 2026',filters.period)+option('7d','Last 7 days',filters.period)+option('lastmonth','1–25 Sep 2026',filters.period)+option('90d','All demo history',filters.period);periodSelect.value=snapshotPeriod?'snapshot':page==='updates'?'update':filters.period;periodSelect.disabled=snapshotPeriod||page==='updates';}
 const fn={'cohort-pnl':window.BIPayoutCohorts.renderFinancialReport,'affiliate-pnl':window.BIOwnerAffiliates.renderPnl,'challenge-outcomes':window.BIChallengeOutcomes.render,'affiliate-value':window.BIAffiliateValue.render,'product-migration':window.BIProductMigration.render,'growth-concentration':window.BIGrowthConcentration.render,'free-coupon-campaign':window.BIFreeCouponCampaign.render,'client-profit':window.BIClientProfit.render,competitors:ctx=>window.BICompetitorMonitor.render(ctx),pricing:ctx=>window.BIPricing.render(ctx),'profitable-risk':window.BIProfitableRisk.render,journey:journeyWorkspace,ltv:window.BIOwnerValue.renderReport,marketing:window.BIPaidMarketing.render,reports:window.BIReports.render,overview:ownerOverview,revenue:window.BIEconomics.renderProfitability,affiliates:affiliateWorkspace,pipeline:ctx=>window.BIPayoutHistory.render(ctx),'risk-radar':window.BIRiskRules.render,'payout-exposure':window.BIPayoutPatterns.render,'payout-consistency':window.BIPayoutConsistency.render,rebuy:window.BIRebuy.render,accounts:accountWorkspace,updates:window.BIUpdates.render,health:health,settings:settings}[page]||window.BIPages[page];
 const liveRange=window.BIProductionConnector&&window.BIProductionConnector.dateRange?window.BIProductionConnector.dateRange():null;
@@ -12175,7 +12195,7 @@ document.documentElement.dataset.reportComputeMs=computeElapsed.toFixed(1);docum
 const elapsed=performance.now()-renderStarted;document.documentElement.dataset.lastRenderMs=elapsed.toFixed(1);document.documentElement.dataset.lastRenderPage=page;document.documentElement.dataset.lastRenderCache=cacheHit?'hit':'miss';renderTimings.push({page,elapsed,cacheHit,at:Date.now()});if(renderTimings.length>100)renderTimings.shift();
 if(window.BIProductionConnector&&window.BIProductionConnector.recordRenderTiming)window.BIProductionConnector.recordRenderTiming({page,totalMs:elapsed,computeMs:computeElapsed,domMs:presentationStarted-domStarted,presentationMs:performance.now()-presentationStarted,cached:cacheHit,breakdown:page==='overview'?window.__biOverviewTiming:null});
 }
-function go(next){const retired=!!retiredPages[next];next=resolvePage(next);if(retired)history.replaceState(null,'','#'+next);if(next==='accounts'&&page!=='accounts')local.accountAnalyticsExpanded=false;if(!['accounts','revenue','affiliates','affiliate-pnl','cohort-pnl','pipeline','payouts','rebuy','updates','journey','profitable-risk','risk-radar','payout-exposure','payout-consistency'].includes(next)||(next==='journey'&&local.journeyView==='portfolios'))filters.size='all';page=next;if(location.hash.slice(1)!==next)history.pushState(null,'','#'+next);closeSearch();closeOverlays();closeMenu();window.BIProductionConnector?.ensureOptionalPage(next);render();window.scrollTo({top:0,behavior:'instant'});}
+function go(next){const retired=!!retiredPages[next];next=resolvePage(next);if(page==='affiliates'&&next!=='affiliates'&&!D.channels.includes(filters.channel))filters.channel='all';if(retired)history.replaceState(null,'','#'+next);if(next==='accounts'&&page!=='accounts')local.accountAnalyticsExpanded=false;if(!['accounts','revenue','affiliates','affiliate-pnl','cohort-pnl','pipeline','payouts','rebuy','updates','journey','profitable-risk','risk-radar','payout-exposure','payout-consistency'].includes(next)||(next==='journey'&&local.journeyView==='portfolios'))filters.size='all';page=next;if(location.hash.slice(1)!==next)history.pushState(null,'','#'+next);closeSearch();closeOverlays();closeMenu();window.BIProductionConnector?.ensureOptionalPage(next);render();window.scrollTo({top:0,behavior:'instant'});}
 function journeyWorkspace(ctx){const active=local.journeyView==='portfolios'?'portfolios':'retention';return '<div class="owner-tabs" role="group" aria-label="Customer journey views">'+[['retention','Retention & churn'],['portfolios','Customer portfolios']].map(([key,label])=>'<button data-action="journey-view" data-value="'+key+'" class="'+(active===key?'active':'')+'" aria-pressed="'+(active===key)+'">'+label+'</button>').join('')+'</div>'+(active==='retention'?window.BICustomerRetention.render(ctx):window.BIPages.journey(ctx));}
 function affiliateWorkspace(ctx){
   const active=['growth','activation','reports'].includes(local.affiliatesView)?local.affiliatesView:'growth';
@@ -12297,7 +12317,7 @@ if(a==='open-payout-patterns'){go('payout-exposure');}
 else if(a==='journey-view'){local.journeyView=v==='portfolios'?'portfolios':'retention';if(local.journeyView==='portfolios')filters.size='all';render();}
 else if(a==='journey-stage'){local.journeyStage=v;render();}
 else if(a==='affiliates-view'){local.affiliatesView=v==='reports'?'reports':'growth';render();}
-else if(a==='open-affiliate-reports'){local.affiliatesView='reports';local.econAffType=['fast-track','traditional'].includes(b.dataset.type)?b.dataset.type:'overview';local.econAffView=local.econAffType==='traditional'?'codes':'partners';go('affiliates');}
+else if(a==='open-affiliate-reports'){local.affiliatesView='reports';window.BIAffiliateGrowth.setTrafficScope(context(),['fast-track','traditional'].includes(b.dataset.type)?b.dataset.type:'all');go('affiliates');}
 else if(a==='open-risk-radar'){go('risk-radar');}
 else if(a==='funding-view'){local.fundingView=['radar','risk','readiness'].includes(v)?v:'radar';render();}
 else if(a==='open-account-risk'){local.accountsTab='analytics';go('accounts');}
@@ -12323,7 +12343,7 @@ else if(a==='close-overlay')closeOverlays();else if(a==='export')csv(b.dataset.k
 else if(a==='payout-filter'){local.payoutFilter=v;render();}
 else if(a==='sort'){const t=b.dataset.table,k=b.dataset.key,old=local.sorts[t];local.sorts[t]={key:k,dir:old&&old.key===k&&old.dir==='desc'?'asc':'desc'};render();}
 else if(a==='product'){filters.programme=v;go('revenue');}
-else if(a==='reset-filters'){filters={period:'mtd',programme:'all',size:'all',country:'all',channel:'all'};local.accountStage='all';local.accountRisk='all';local.accountSearch='';local.accountPage=0;local.clientRiskSearch='';local.clientRiskFilter='all';local.clientRiskPage=0;local.customerSearch='';local.affSearch='';local.payoutSearch='';local.journeyStage='all';local.riskFilter='all';local.payoutFilter='all';resetModuleFilters();render();}
+else if(a==='reset-filters'){filters={period:'mtd',programme:'all',size:'all',country:'all',channel:'all'};if(page==='affiliates')window.BIAffiliateGrowth.setTrafficScope(context(),'all');local.accountStage='all';local.accountRisk='all';local.accountSearch='';local.accountPage=0;local.clientRiskSearch='';local.clientRiskFilter='all';local.clientRiskPage=0;local.customerSearch='';local.affSearch='';local.payoutSearch='';local.journeyStage='all';local.riskFilter='all';local.payoutFilter='all';resetModuleFilters();render();}
 else if(a==='open-approved'){go('payout-exposure');}
 else if(a==='demo-pay'&&D.demo!==false){const p=D.payouts.find(p=>p.id===id);if(p&&(local.payoutStatuses[id]||p.status)==='Approved'){local.payoutStatuses[id]='Paid';persist();render();payoutDetail(id);toast('Sample payout marked paid. Queue and current exposure updated.');}}
 else if(a==='demo-approve'&&D.demo!==false){local.payoutStatuses[id]='Approved';persist();render();payoutDetail(id);toast('Sample request approved. No real action taken.');}
@@ -12345,7 +12365,7 @@ document.addEventListener('change',function(e){uiRevision++;const t=e.target;if(
   render();
   document.querySelector('[data-affiliate-workspace-view]')?.focus();
   return;
-}if(moduleControl(t,false))return;if(t.dataset.filter){filters[t.dataset.filter]=t.value;local.accountPage=0;local.clientRiskPage=0;local.warehouseReportPages={};resetModulePages();render();}if(t.dataset.accountFilter){local[t.dataset.accountFilter==='stage'?'accountStage':'accountRisk']=t.value;local.accountPage=0;render();}if(t.hasAttribute('data-client-risk-filter')){local.clientRiskFilter=t.value;local.clientRiskPage=0;render();}});
+}if(moduleControl(t,false))return;if(t.dataset.filter){filters[t.dataset.filter]=t.value;if(page==='affiliates'&&t.dataset.filter==='channel'){const type=window.BIAffiliateGrowth.trafficForChannel(t.value);if(type||t.value==='all')window.BIAffiliateGrowth.setTrafficScope(context(),type||'all');}local.accountPage=0;local.clientRiskPage=0;local.warehouseReportPages={};resetModulePages();render();}if(t.dataset.accountFilter){local[t.dataset.accountFilter==='stage'?'accountStage':'accountRisk']=t.value;local.accountPage=0;render();}if(t.hasAttribute('data-client-risk-filter')){local.clientRiskFilter=t.value;local.clientRiskPage=0;render();}});
 document.addEventListener('input',function(e){uiRevision++;const t=e.target;if(t.hasAttribute('data-competitor-monitor-control')&&t.getAttribute('data-competitor-monitor-control').startsWith('draft-')){moduleControl(t,false);return;}if(t.hasAttribute('data-competitor-control')&&t.getAttribute('data-competitor-control').startsWith('draft-')){moduleControl(t,false);return;}if(['search','text'].includes(t.type)&&moduleControl(t,true))return;if(t.id==='global-search')searchAll(t.value);if(t.dataset.search){const key={affiliate:'affSearch',customer:'customerSearch',payout:'payoutSearch',account:'accountSearch','client-risk':'clientRiskSearch'}[t.dataset.search];if(key){const pos=t.selectionStart;local[key]=t.value;if(key==='accountSearch')local.accountPage=0;if(key==='clientRiskSearch')local.clientRiskPage=0;render();const input=document.querySelector('[data-search="'+t.dataset.search+'"]');if(input){input.focus();try{input.setSelectionRange(pos,pos);}catch(e){}}}}if(t.dataset.range){local[t.dataset.range]=Number(t.value);if(['profitMovePct','eligibleSharePct'].includes(t.dataset.range)){document.getElementById(t.dataset.range==='profitMovePct'?'profit-move-output':'eligible-share-output').textContent=(t.dataset.range==='profitMovePct'?'+':'')+Number(t.value)+'%';document.getElementById('exposure-result').innerHTML=window.BIAccounts.exposureHTML(context());}}});
 document.addEventListener('keydown',function(e){if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();document.getElementById('global-search').focus();}if(e.key==='Escape'){closeOverlays();closeSearch();closeMenu();}if(e.key==='Tab'&&document.body.classList.contains('overlay-open')){const layer=!document.getElementById('drawer-layer').hidden?document.getElementById('drawer-layer'):document.getElementById('modal-layer');const els=[...layer.querySelectorAll('button,a,input,select,textarea,[tabindex="0"]')].filter(x=>!x.disabled);const first=els[0],last=els[els.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}});
 window.addEventListener('hashchange',()=>go(location.hash.slice(1)));
