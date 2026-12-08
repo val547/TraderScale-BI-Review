@@ -527,6 +527,15 @@ LEFT JOIN order_dimensions AS o USING (store_id, order_id)
 ORDER BY c.reporting_date DESC, c.affiliate_id, c.store_id, c.order_id
 `;
 
+const AFFILIATE_SUBMISSION_SQL = `
+SELECT DISTINCT r.originating_store_id, r.originating_order_id, r.account_id,
+  COALESCE(NULLIF(r.affiliate_id, ''), s.Created_By) AS affiliate_id
+FROM \`trader-scale-486213.trader_scale.affiliate_customer_submission\` AS s
+JOIN \`trader-scale-486213.trader_scale.bridge_affiliate_submission_customer\` AS r
+  ON r.submission_id = s._id
+WHERE r.originating_store_id IS NOT NULL AND r.originating_order_id IS NOT NULL
+`;
+
 const AFFILIATE_PAYOUT_ALLOCATION_SQL = `
 SELECT payout_id, approved_at, reporting_date, customer_id, account_id, account_number,
   amount_usd, root_account_id, originating_store_id, originating_order_id,
@@ -742,7 +751,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
   const token = await accessToken(credential);
   const [accountRows, payoutRows, orderResult, profitabilityResult, affiliatePnlResult, affiliatePayoutAllocationResult, customerResult, tradeResult,
     marketingChannelResult, marketingCampaignResult, marketingAttributionResult, marketingLtvResult,
-    withdrawableResult, withdrawableRunResult, riskFindingsResult, rebuyResult, couponResult, challengeResult] = await Promise.all([
+    withdrawableResult, withdrawableRunResult, riskFindingsResult, rebuyResult, couponResult, challengeResult, submissionResult] = await Promise.all([
     query(credential, token, ACCOUNTS_SQL),
     query(credential, token, PAYOUTS_SQL),
     canonicalOrders(credential, token),
@@ -761,6 +770,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
     optionalQuery(credential, token, "Breach to rebuy", REBUY_SQL),
     optionalQuery(credential, token, "Canonical checkout coupons", ORDER_COUPONS_SQL),
     optionalQuery(credential, token, "Challenge attempt progression", CHALLENGE_ATTEMPTS_SQL),
+    optionalQuery(credential, token, "Bubble affiliate submissions", AFFILIATE_SUBMISSION_SQL),
   ]);
   const orderRows = orderResult.rows;
   const profitabilityRows = profitabilityResult.rows;
@@ -771,7 +781,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
   const tradeByAccount = new Map(tradeRows.map((row) => [text(row.account_id), row]));
   const queryErrors = [orderResult.error, orderResult.checkoutError, profitabilityResult.error, affiliatePnlResult.error, affiliatePayoutAllocationResult.error, customerResult.error, tradeResult.error,
     marketingChannelResult.error, marketingCampaignResult.error, marketingAttributionResult.error, marketingLtvResult.error,
-    withdrawableResult.error, withdrawableRunResult.error, riskFindingsResult.error, rebuyResult.error, couponResult.error, challengeResult.error].filter(Boolean);
+    withdrawableResult.error, withdrawableRunResult.error, riskFindingsResult.error, rebuyResult.error, couponResult.error, challengeResult.error, submissionResult.error].filter(Boolean);
 
   const accounts = accountRows.map((row) => {
     const trade = tradeByAccount.get(text(row.account_id));
@@ -814,6 +824,28 @@ export async function buildSnapshot(serviceAccountJson: string) {
     };
   });
 
+  const submissionOrderKey = (storeId: string, orderId: string, affiliateId: string) => JSON.stringify([storeId, orderId, affiliateId]);
+  const submittedAccounts = new Map(accountRows.map((row) => [text(row.account_id), row]));
+  const confirmedFastTrack = new Set<string>();
+  const unresolvedSubmissions = new Set<string>();
+  for (const submission of submissionResult.rows) {
+    const affiliateId = text(submission.affiliate_id).trim();
+    if (!affiliateId) continue;
+    const key = submissionOrderKey(text(submission.originating_store_id), text(submission.originating_order_id), affiliateId);
+    const account = submittedAccounts.get(text(submission.account_id));
+    const plan = account && (text(account.plan) + " " + text(account.plan_category_name)).trim();
+    if (!plan) unresolvedSubmissions.add(key);
+    else if (account && /\bspeedy\b/i.test(plan) && challengeFormat(account) === "1-step" &&
+      !/\b(?:two|2)[ -]?step\b|\b(?:phase|step)[ -]?2\b/i.test(plan)) confirmedFastTrack.add(key);
+  }
+  const trafficTypeFor = (storeId: string, orderId: string, affiliateId: string) => {
+    if (!affiliateId) return "";
+    if (!storeId || !orderId || submissionResult.error) return "unrecorded";
+    const key = submissionOrderKey(storeId, orderId, affiliateId);
+    if (confirmedFastTrack.has(key)) return "fast-track";
+    return unresolvedSubmissions.has(key) ? "unrecorded" : "traditional";
+  };
+
   const payouts = payoutRows.map((row) => {
     const status = payoutStatus(row.status);
     const approvedAt = ["Approved", "Paid"].includes(status) ? date(row.approved_at) : "";
@@ -844,7 +876,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
       orderId: originatingStoreId && originatingOrderId ? `${originatingStoreId}:${originatingOrderId}` : "",
       originatingStoreId, originatingOrderId, rootAccountId: text(allocation?.root_account_id),
       affiliateId, affiliateName: affiliateId ? text(allocation?.affiliate_name, affiliateId) : "",
-      affiliateTrafficType: affiliateId ? "fast-track" : "",
+      affiliateTrafficType: trafficTypeFor(originatingStoreId, originatingOrderId, affiliateId),
       affiliateAttributionSource: affiliateId ? "Released payout-to-origin allocation" : "",
       affiliateAllocationBucket: allocationBucket,
       affiliateAllocationStatus: text(allocation?.allocation_status),
@@ -896,6 +928,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
       storeId: text(row.store_id), orderId: text(row.order_id),
       affiliateId: text(row.affiliate_id).trim(), affiliateName: text(row.affiliate_name).trim(),
       customerId: text(row.customer_id), customerType: text(row.customer_type).trim().toLowerCase(),
+      affiliateTrafficType: trafficTypeFor(text(row.store_id), text(row.order_id), text(row.affiliate_id).trim()),
       amount: componentType === "commission" ? number(row.recognized_amount_usd) : number(row.amount_usd),
       amountKnown: row.amount_known === null || row.amount_known === undefined || text(row.amount_known) === ""
         ? null
@@ -939,10 +972,11 @@ export async function buildSnapshot(serviceAccountJson: string) {
     if (affiliateIds.length !== 1) return;
     const affiliateId = affiliateIds[0];
     const affiliateName = attributed.find((row) => row.affiliateId === affiliateId)?.affiliateName || affiliateId;
+    const trafficTypes = new Set(attributed.map((row) => row.affiliateTrafficType));
     paymentGroup.rows.forEach((payment) => Object.assign(payment, {
       affiliateId,
       affiliateName,
-      affiliateTrafficType: "fast-track",
+      affiliateTrafficType: trafficTypes.size === 1 ? attributed[0].affiliateTrafficType : "unrecorded",
       channel: "Affiliate",
       affiliateAttributionSource: "Released Affiliate P&L payout allocation",
     }));
@@ -961,7 +995,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
   const affiliates = Array.from(affiliateOrders.values()).map((row) => ({
     storeId: row.storeId, orderId: row.orderId, date: row.date,
     id: row.affiliateId, name: row.affiliateName, status: "attributed",
-    customerId: row.customerId, isNewCustomer: row.customerType === "new",
+    customerId: row.customerId, isNewCustomer: row.customerType === "new", affiliateTrafficType: row.affiliateTrafficType,
     accountIds: [] as string[], grossRevenue: row.amount, netRevenue: row.amount,
     hasConflict: false,
   }));
@@ -1154,7 +1188,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
     quality: {
       profitabilityReady: !affiliatePnlResult.error || !profitabilityResult.error, revenueReady: !orderResult.error,
       affiliatesReady: !affiliatePnlResult.error,
-      affiliatePnlReady: !affiliatePnlResult.error, customersReady: !customerResult.error,
+      affiliatePnlReady: !affiliatePnlResult.error, affiliateSubmissionsReady: !submissionResult.error, customersReady: !customerResult.error,
       tradesReady: !tradeResult.error,
       marketingReady: !marketingChannelResult.error && !marketingCampaignResult.error && !marketingAttributionResult.error,
       withdrawableReady: !withdrawableResult.error,

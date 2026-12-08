@@ -3153,11 +3153,11 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const type=['overview','fast-track','traditional','offers'].includes(l.econAffType)?l.econAffType:'overview';
     const mode=type==='offers'?'promotions':type==='overview'?'overview':['partners','codes','links'].includes(l.econAffView)?l.econAffView:'partners';
     if(ctx.data.productionQuality&&ctx.data.productionQuality.affiliatePnlReady&&typeof ctx.data.getAffiliates==='function'){
-      const liveRows=ctx.data.getAffiliates(ctx.filters).map(affiliate=>{
-        const rawOrders=affiliateOrders.filter(order=>order.affiliateId===affiliate.id);
+      const liveRowsFor=traffic=>ctx.data.getAffiliates(ctx.filters,undefined,traffic).map(affiliate=>{
+        const rawOrders=affiliateOrders.filter(order=>order.affiliateId===affiliate.id&&(!traffic||trafficType(order,ctx.data)===traffic));
         const repeatOrders=Math.max(0,affiliate.orders-affiliate.newCustomers);
         return {...affiliate,id:affiliate.id,name:affiliate.name,partnerId:affiliate.id,partnerName:affiliate.name,kind:'partner',initials:affiliate.initials,
-          country:'Unknown',secondary:'Fast Track',trafficType:'fast-track',trafficTypeLabel:'Fast Track',grossSales:affiliate.netSales,discounts:0,
+          country:'Unknown',secondary:affiliate.trafficTypeLabel,grossSales:affiliate.netSales,discounts:0,
           refunds:affiliate.refunds||0,chargebacks:0,commissions:affiliate.commission,rewardCost:affiliate.payoutCost,acquisition:0,retainers:0,
           paidAcquisition:0,processing:0,platform:0,profit:affiliate.contribution,margin:affiliate.margin,customers:affiliate.customers||0,
           repeatCustomers:affiliate.existingCustomers||0,newOrders:affiliate.newCustomers||0,repeatOrders,repeatShare:affiliate.orders?repeatOrders/affiliate.orders*100:0,
@@ -3175,12 +3175,12 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
         repeatShare:rows.reduce((n,row)=>n+row.orders,0)?rows.reduce((n,row)=>n+row.repeatOrders,0)/rows.reduce((n,row)=>n+row.orders,0)*100:0,
         commissionComplete:rows.every(row=>row.commissionComplete),commissionRecordedOrders:rows.reduce((n,row)=>n+row.commissionRecordedOrders,0),
         commissionMissingOrders:rows.reduce((n,row)=>n+row.commissionMissingOrders,0),partialCoverage:rows.some(row=>row.partialCoverage),rawOrders:rows.flatMap(row=>row.rawOrders)});
-      const fastTotals=combine(liveRows),emptyTotals=combine([]);
-      const typeRows=[{...fastTotals,id:'fast-track',name:'Fast Track',kind:'traffic',trafficType:'fast-track',trafficTypeLabel:'Fast Track',partners:liveRows.length},
-        {...emptyTotals,id:'traditional',name:'Prop firm affiliates',kind:'traffic',trafficType:'traditional',trafficTypeLabel:'Prop firm affiliates',partners:0}];
-      const scoped=type==='traditional'||type==='offers'?[]:liveRows;
+      const liveRows=liveRowsFor(), fastRows=liveRowsFor('fast-track'), traditionalRows=liveRowsFor('traditional');
+      const typeRows=[{...combine(fastRows),id:'fast-track',name:'Fast Track',kind:'traffic',trafficType:'fast-track',trafficTypeLabel:'Fast Track',partners:fastRows.length},
+        {...combine(traditionalRows),id:'traditional',name:'Prop firm affiliates',kind:'traffic',trafficType:'traditional',trafficTypeLabel:'Prop firm affiliates',partners:traditionalRows.length}];
+      const scoped=type==='fast-track'?fastRows:type==='traditional'?traditionalRows:type==='offers'?[]:liveRows;
       const rows=mode==='overview'?typeRows:mode==='partners'?sortAffiliateRows(scoped,l.econAffSort,affiliateSortDirection(l)):[];
-      const totals=mode==='overview'?fastTotals:combine(scoped);
+      const totals=combine(scoped);
       return {type,mode,rows,typeRows,totals,scopeTotals:totals,partners:scoped.length,partnerRows:sortAffiliateRows(liveRows,l.econAffSort,affiliateSortDirection(l)),
         leaders:sortAffiliateRows(scoped,'profit').slice(0,4),selectedOrders:totals.orders,tracking:[],dualSignalOrders:0};
     }
@@ -5710,7 +5710,8 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       let affiliateId,affiliateName,affiliateType;
       if(affiliate){
         affiliateId = String(affiliate.id);affiliateName = affiliate.name;
-        affiliateType = ['fast-track','traditional'].includes(affiliate.trafficType) ? affiliate.trafficType : 'unattributed';
+        const traffic=order.affiliateTrafficType||affiliate.trafficType;
+        affiliateType = ['fast-track','traditional'].includes(traffic) ? traffic : 'unattributed';
       } else if(order && !order.affiliateId){
         affiliateId = 'non-affiliate';affiliateName = 'Non-affiliate sales';affiliateType = 'non-affiliate';
       } else {
@@ -7787,9 +7788,9 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
        const c=totals(currentRows,windows.current,firstPurchases,data,componentsFor(currentComponents,kind,affiliateId,country)),p=windows.comparable?totals(priorRows,windows.prior,firstPurchases,data,componentsFor(priorComponents,kind,affiliateId,country)):null;
       const accounts=rowsFor(activeAccountGroups,kind,affiliateId,country).map(x=>x.account),alerts=[...new Map(accounts.flatMap(account=>(alertsByAccount[account.id]||[])).map(alert=>[alert.id,alert])).values()];
       const salesChange=windows.comparable&&p.netSales>0?(c.netSales-p.netSales)/p.netSales*100:null;
-      const rowTypes=[...new Set([...c.rawOrders,...(p?p.rawOrders:[])].map(typeFor))],commonType=a?(a.trafficType||'traditional'):rowTypes.length===1?rowTypes[0]:'all';
+      const rowTypes=[...new Set([...c.rawOrders,...(p?p.rawOrders:[])].map(typeFor))],commonType=rowTypes.length===1?rowTypes[0]:rowTypes.length>1?'all':a?.trafficType||(data.demo===false?'unrecorded':'traditional');
       const row={id:groupId(kind,affiliateId,country),kind,affiliateId:affiliateId||'',country:country||'',name:kind==='country'?country:kind==='partnerCountry'?a.name+' · '+country:a.name,
-        partnerName:a?a.name:'',trafficType:commonType,trafficLabel:commonType==='all'?'Both affiliate types':typeLabels[commonType],
+        partnerName:a?a.name:'',trafficType:commonType,trafficLabel:commonType==='all'?'Multiple traffic types':typeLabels[commonType]||'Traffic type unavailable',
         current:c,previous:p,comparable:windows.comparable,salesChange,profitChange:windows.comparable&&c.profit!==null&&p.profit!==null?round(c.profit-p.profit):null,commissionChange:commissionChange(c,p),
         growing:windows.comparable&&c.orders>=defaultThresholds.minOrders&&p.orders>=defaultThresholds.minOrders&&salesChange>=defaultThresholds.growthPct,
         declining:windows.comparable&&p.orders>=defaultThresholds.minOrders&&salesChange!==null&&salesChange<=-defaultThresholds.dropPct,
@@ -8505,14 +8506,14 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const customer=customers.get(customerId),releasedAffiliate=clean(p.affiliateAttributionSource)&&clean(p.affiliateId),affiliateId=releasedAffiliate?clean(p.affiliateId):clean((order&&order.affiliateId)||p.affiliateId),partner=partners.get(affiliateId),channel=releasedAffiliate?(clean(p.channel)||'Affiliate'):(clean((order&&order.channel)||(account&&account.channel)||p.channel)||'Unrecorded');
       const partnerChannel=['Affiliate','Fast Track'].includes(channel);
       const affiliate=partner?partner.id:affiliateId|| (partnerChannel?'unknown':'none');
-      const trafficType=clean(p.affiliateTrafficType)||(partner?partner.trafficType||'unrecorded':channel==='Fast Track'?'fast-track':channel==='Affiliate'?'traditional':affiliateId?'unrecorded':'nonaffiliate');
+      const trafficType=clean(p.affiliateTrafficType)||clean(order&&order.affiliateTrafficType)||(partner?partner.trafficType||'unrecorded':channel==='Fast Track'?'fast-track':channel==='Affiliate'?'traditional':affiliateId?'unrecorded':'nonaffiliate');
       const programme=clean((order&&order.programme)||(account&&account.programme)||p.programme)||'Not recorded',size=Number((order&&order.accountSize)||(account&&account.accountSize)||p.accountSize);
       rows.push({...p,id:clean(p.id),customerId,customerName:(customer&&customer.name)||p.customerName||customerId,paidAt:performanceAt,paidDate:live?live.date:timeDay(performanceAt),paidStamp:paid,performanceBasis:live?'UTC approval date':sourceStatus==='approved'?'approval date':'settlement date',amount:round(amount),country:clean(p.country||(order&&order.country)||(account&&account.country)||(customer&&customer.country))||'Not recorded',programme,accountSize:Number.isFinite(size)&&size>0?String(size):'unknown',channel,affiliate,affiliateName:clean(p.affiliateName)||(partner&&partner.name)||labels[affiliate]||'Partner not recorded',trafficType,trafficTypeLabel:clean(p.affiliateTrafficTypeLabel)||(partner&&partner.trafficTypeLabel)||labels[trafficType]||'Type not recorded',assetFocus:clean(account&&account.assetFocus)||'Not recorded',accountId:account?clean(account.id):'',accountLogin:account?clean(account.login):'',orderId:order?clean(order.id):clean(p.orderId),order,account,customer,source:p.cohortSource||'Live warehouse payout history',paidAtSimulated:p.paidAtSimulated===true});
     });
     const releasedPayouts=new Map(),paymentsByApproval=new Map();
     (data.affiliatePnl||[]).filter(row=>row.componentType==='payout'&&validDate(row.date)&&clean(row.customerId)).forEach(row=>{const key=clean(row.customerId)+'|'+validDate(row.date);if(!releasedPayouts.has(key))releasedPayouts.set(key,[]);releasedPayouts.get(key).push(row);});
     rows.filter(row=>row.affiliate==='none'||!knownAttribution(row.affiliate)).forEach(row=>{const approvalDate=validDate(row.approvedAt)||row.paidDate,key=clean(row.warehouseCustomerId||row.customerId)+'|'+approvalDate;if(!paymentsByApproval.has(key))paymentsByApproval.set(key,[]);paymentsByApproval.get(key).push(row);});
-    paymentsByApproval.forEach((payments,key)=>{const components=releasedPayouts.get(key)||[],paymentAmount=round(sum(payments,'amount')),componentAmount=round(sum(components,'amount'));if(!components.length||Math.abs(paymentAmount-componentAmount)>.01)return;const attributed=components.filter(row=>row.allocationBucket==='attributed'&&clean(row.affiliateId)),affiliateIds=[...new Set(attributed.map(row=>clean(row.affiliateId)))];if(affiliateIds.length===1){const id=affiliateIds[0],profile=partners.get(id),name=clean(attributed.find(row=>clean(row.affiliateId)===id)?.affiliateName)||(profile&&profile.name)||id;payments.forEach(payment=>{payment.affiliate=id;payment.affiliateName=name;payment.trafficType=(profile&&profile.trafficType)||'fast-track';payment.trafficTypeLabel=(profile&&profile.trafficTypeLabel)||labels[payment.trafficType]||'Fast Track';payment.channel='Affiliate';payment.affiliateAttributionSource='Released Affiliate P&L payout allocation';});}else if(!affiliateIds.length&&components.every(row=>row.allocationBucket==='without_affiliate')){payments.forEach(payment=>{payment.affiliate='none';payment.affiliateName=labels.none;payment.trafficType='nonaffiliate';payment.trafficTypeLabel=labels.nonaffiliate;payment.affiliateAttributionSource='Released Affiliate P&L without-affiliate allocation';});}});
+    paymentsByApproval.forEach((payments,key)=>{const components=releasedPayouts.get(key)||[],paymentAmount=round(sum(payments,'amount')),componentAmount=round(sum(components,'amount'));if(!components.length||Math.abs(paymentAmount-componentAmount)>.01)return;const attributed=components.filter(row=>row.allocationBucket==='attributed'&&clean(row.affiliateId)),affiliateIds=[...new Set(attributed.map(row=>clean(row.affiliateId)))];if(affiliateIds.length===1){const id=affiliateIds[0],profile=partners.get(id),name=clean(attributed.find(row=>clean(row.affiliateId)===id)?.affiliateName)||(profile&&profile.name)||id;payments.forEach(payment=>{payment.affiliate=id;payment.affiliateName=name;const types=new Set(attributed.map(row=>clean(row.affiliateTrafficType)||'unrecorded'));payment.trafficType=types.size===1?types.values().next().value:'unrecorded';payment.trafficTypeLabel=labels[payment.trafficType]||'Type not recorded';payment.channel='Affiliate';payment.affiliateAttributionSource='Released Affiliate P&L payout allocation';});}else if(!affiliateIds.length&&components.every(row=>row.allocationBucket==='without_affiliate')){payments.forEach(payment=>{payment.affiliate='none';payment.affiliateName=labels.none;payment.trafficType='nonaffiliate';payment.trafficTypeLabel=labels.nonaffiliate;payment.affiliateAttributionSource='Released Affiliate P&L without-affiliate allocation';});}});
     const value={rows,invalidPaid,pending,partners:[...partners.values()]};if(ledgerCache)ledgerCache.set(data,{source,revision:cacheRevision,value});return value;
   }
   function matches(p,f,s){return ['programme','country','channel'].every(k=>!f[k]||f[k]==='all'||p[k]===f[k])&&(!f.size||f.size==='all'||p.accountSize===String(f.size))&&(s.affiliate==='all'||p.affiliate===s.affiliate)&&(s.trafficType==='all'||p.trafficType===s.trafficType);}
@@ -8551,7 +8552,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   }
   function orderAttribution(order,data,partners){
     const affiliateId=clean(order.affiliateId),partner=partners.get(affiliateId),channel=clean(order.channel)||'Unrecorded',affiliate=partner?partner.id:affiliateId||['Affiliate','Fast Track'].includes(channel)?'unknown':'none';
-    const trafficType=partner?partner.trafficType||'unrecorded':channel==='Fast Track'?'fast-track':channel==='Affiliate'?'traditional':affiliateId?'unrecorded':'nonaffiliate';
+    const trafficType=clean(order.affiliateTrafficType)||(partner?partner.trafficType||'unrecorded':channel==='Fast Track'?'fast-track':channel==='Affiliate'?'traditional':affiliateId?'unrecorded':'nonaffiliate');
     const size=Number(order.accountSize);
     return {programme:clean(order.programme)||'Not recorded',country:clean(order.country)||'Not recorded',accountSize:Number.isFinite(size)&&size>0?String(size):'unknown',channel,affiliate,affiliateName:partner?partner.name:labels[affiliate],trafficType,trafficTypeLabel:labels[trafficType]||'Type not recorded'};
   }
@@ -9575,7 +9576,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const data = ctx.data, filters = ctx.filters || {}, settings = settingsFor(ctx);
     const orders = uniqueOrders(data.orders || []), windows = windowsFor(ctx, orders);
     const affiliates = new Map((data.affiliates || []).filter(partner => partner && partner.id).map(partner => [partner.id, partner]));
-    const partnerType = (partner, order) => partner.trafficType || (order && order.affiliateTrafficType) || 'traditional';
+    const partnerType = (partner, order) => order?.affiliateTrafficType || partner.trafficType || (data.demo===false?'unrecorded':'traditional');
     const base = orders.filter(order => {
       const partner = affiliates.get(order.affiliateId);
       return partner && matches(order, filters) && (settings.trafficType === 'all' || partnerType(partner, order) === settings.trafficType);
@@ -9587,9 +9588,10 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const rows = partnerIds.map(id => {
       const partner = affiliates.get(id), currentRows = currentOrders.filter(row => row.affiliateId === id);
       const previousRows = priorOrders.filter(row => row.affiliateId === id);
-      const trafficType = partnerType(partner, currentRows[0] || previousRows[0]);
+      const types = new Set([...currentRows,...previousRows].map(order=>partnerType(partner,order)));
+      const trafficType = types.size===1?types.values().next().value:'mixed';
       const current = totals(currentRows), previous = windows.comparable ? totals(previousRows) : null;
-      return { id, affiliateId: id, name: partner.name, trafficType, trafficLabel: typeLabels[trafficType] || 'Prop firm affiliates',
+      return { id, affiliateId: id, name: partner.name, trafficType, trafficLabel: typeLabels[trafficType] || (trafficType==='mixed'?'Multiple traffic types':'Traffic type unavailable'),
         current, previous, comparable: windows.comparable, ...comparison(current, previous, settings.metric) };
     });
     const allPerformers = rows.filter(row => row.current.orders > 0).sort((a, b) => b.currentValue - a.currentValue || a.name.localeCompare(b.name));

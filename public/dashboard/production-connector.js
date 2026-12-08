@@ -307,14 +307,14 @@
       if (!row.id || row.id === 'unattributed' || row.status !== 'attributed') return;
       if (!affiliateProfiles[row.id]) affiliateProfiles[row.id] = {
         id: row.id, name: row.name, initials: initials(row.name), country: 'Unknown',
-        retainer: null, commissionRate: null, trafficType: 'fast-track', trafficTypeLabel: 'Fast Track'
+        retainer: null, commissionRate: null
       };
     });
     (data.affiliatePnl || []).forEach(function (row) {
       if (row.allocationBucket !== 'attributed' || !row.affiliateId) return;
       if (!affiliateProfiles[row.affiliateId]) affiliateProfiles[row.affiliateId] = {
         id: row.affiliateId, name: row.affiliateName || row.affiliateId, initials: initials(row.affiliateName || row.affiliateId), country: 'Unknown',
-        retainer: null, commissionRate: null, trafficType: 'fast-track', trafficTypeLabel: 'Fast Track'
+        retainer: null, commissionRate: null
       };
     });
 
@@ -342,7 +342,7 @@
         accountSize: Number(row.accountSize) || (account ? account.accountSize : 0),
         accountId: account ? account.id : '', country: row.country || profile.country || 'Unknown',
         channel: affiliateId ? 'Affiliate' : 'Unknown', affiliateId: affiliateId,
-        affiliateTrafficType: affiliateId ? 'fast-track' : null,
+        affiliateTrafficType: affiliateId ? attribution.affiliateTrafficType || 'unrecorded' : null,
         grossSales: Number(row.grossRevenue) || 0, discount: 0, refund: Number(row.refunded) || 0,
         chargeback: 0, pspFee: 0, platformCost: 0, acquisitionCost: 0,
         commission: pnl ? pnl.commission : null,
@@ -468,17 +468,17 @@
         }).sort(function (a, b) { return b.netSales - a.netSales; });
       });
     };
-    data.getAffiliates = function (filters, range) {
-      var rangeKey = range ? range.join(':') : 'global';
+    data.getAffiliates = function (filters, range, trafficType) {
+      var rangeKey = (range ? range.join(':') : 'global') + ':' + (trafficType || 'all');
       return cached('affiliates', filterKey(filters, rangeKey), function () {
         var rowsByAffiliate = Object.create(null);
         selected(filters).forEach(function (row) {
-          if (!row.affiliateId) return;
+          if (!row.affiliateId || (trafficType && row.affiliateTrafficType !== trafficType)) return;
           (rowsByAffiliate[row.affiliateId] || (rowsByAffiliate[row.affiliateId] = [])).push(row);
         });
         var componentsByAffiliate = Object.create(null);
         selectedAffiliatePnl(filters, range).forEach(function (row) {
-          if (row.allocationBucket !== 'attributed' || !row.affiliateId) return;
+          if (row.allocationBucket !== 'attributed' || !row.affiliateId || (trafficType && row.affiliateTrafficType !== trafficType)) return;
           (componentsByAffiliate[row.affiliateId] || (componentsByAffiliate[row.affiliateId] = [])).push(row);
         });
         return data.affiliates.map(function (affiliate) {
@@ -497,6 +497,9 @@
         var commission = total(knownCommissions, 'amount');
         var payoutCost = total(knownPayouts, 'amount');
         var contribution = netSales - commission - payoutCost;
+        var observedTypes = new Set(revenue.map(function (row) { return row.affiliateTrafficType || 'unrecorded'; }));
+        var observedType = trafficType || (observedTypes.size === 1 ? observedTypes.values().next().value : observedTypes.size > 1 ? 'mixed' : 'unrecorded');
+        var typeLabels = { 'fast-track': 'Fast Track', traditional: 'Prop firm affiliates', mixed: 'Multiple traffic types', unrecorded: 'Traffic type unavailable' };
         return Object.assign({}, affiliate, {
           netSales: netSales, contribution: contribution,
           newCustomers: new Set(newRows.map(function (row) { return row.customerId; }).filter(Boolean)).size,
@@ -505,7 +508,7 @@
           commission: commission, acquisitionCost: null, payoutCost: payoutCost, refunds: total(rows, 'refund'),
           orders: new Set(revenue.map(function (row) { return String(row.storeId) + ':' + String(row.orderId); })).size,
           cac: null, ltv: null, margin: contribution !== null && netSales ? contribution / netSales * 100 : null,
-          commissionComplete: complete, partialCoverage: !complete, trafficType: 'fast-track', trafficTypeLabel: 'Fast Track'
+          commissionComplete: complete, partialCoverage: !complete, trafficType: observedType, trafficTypeLabel: typeLabels[observedType]
         });
         }).filter(function (affiliate) { return affiliate.orders > 0; }).sort(function (a, b) { return b.netSales - a.netSales; });
       });
