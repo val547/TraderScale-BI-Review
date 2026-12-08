@@ -425,9 +425,10 @@ WITH primary_product AS (
     status, is_revenue_eligible, is_net_revenue_eligible, status_policy_version
   FROM \`trader-scale-486213.trader_scale.fct_commerce_orders\`
 ), prop_orders AS (
-  SELECT DISTINCT store_id, order_id
+  SELECT store_id, order_id, TO_JSON_STRING(ARRAY_AGG(DISTINCT account_id ORDER BY account_id)) AS account_ids
   FROM \`trader-scale-486213.trader_scale.bridge_commerce_prop_orders\`
   WHERE account_id IS NOT NULL AND account_id != ''
+  GROUP BY store_id, order_id
 ), identified AS (
   SELECT o.*,
     COALESCE(NULLIF(b.commerce_customer_key, ''), CONCAT('order:', o.store_id, ':', o.order_id)) AS customer_key
@@ -440,7 +441,7 @@ WITH primary_product AS (
 )
 SELECT store_id, order_id, order_number, order_reporting_date, customer_key,
   purchased_at, order_total_usd, checkout_subtotal_usd, checkout_discount_usd,
-  is_net_revenue_eligible, prop.order_id IS NOT NULL AS prop_purchase,
+  is_net_revenue_eligible, prop.order_id IS NOT NULL AS prop_purchase, prop.account_ids AS prop_account_ids,
   billing_country, status, is_revenue_eligible, gross_revenue_usd, refunded_usd, net_revenue_usd,
   p.product_name,
   order_reporting_date = first_order_date AS is_new_customer,
@@ -809,8 +810,9 @@ export async function buildSnapshot(serviceAccountJson: string) {
     const trade = tradeByAccount.get(text(row.account_id));
     const initialBalance = optionalNumber(row.start_balance);
     const balance = optionalNumber(row.current_balance);
-    const equity = optionalNumber(row.current_equity) ?? balance;
-    const realizedPnl = trade ? optionalNumber(trade.net_realized) : null;
+    const recordedEquity = optionalNumber(row.current_equity);
+    const equity = recordedEquity ?? balance;
+    const realizedPnl = optionalNumber(trade?.net_realized) ?? (optionalNumber(row.total_trades) === 0 ? 0 : null);
     const status = accountStatus(row);
     const stage = accountStage(row, status);
     const share = optionalNumber(row.profit_share_percentage);
@@ -837,7 +839,8 @@ export async function buildSnapshot(serviceAccountJson: string) {
       accountSize: planSize || initialBalance, accountSizeSource: planSize ? "plan-derived" : initialBalance ? "evidenced-start-balance" : "unknown",
       country: text(row.country, "Unknown"), channel: "Unknown",
       openedAt: date(row.created_at), breachedAt: text(row.breached_at), stage, status,
-      initialBalance, balance, equity, realizedPnl, openPnl: balance !== null && equity !== null ? equity - balance : null,
+      accountCurrency: text(row.currency).trim().toUpperCase(),
+      recordedEquity, initialBalance, balance, equity, realizedPnl, openPnl: balance !== null && recordedEquity !== null ? recordedEquity - balance : null,
       growthPercentage, growthSource: recordedGrowth !== null ? "Warehouse growth"
         : equityGrowth !== null ? "Calculated from analytics equity" : null,
       dailyStartEquity: equity, dailyDrawdownUsed: null, dailyDrawdownLimit: null,
@@ -942,6 +945,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
     propPurchase: row.prop_purchase === true || text(row.prop_purchase) === "true",
     couponCodes: JSON.parse(couponsByOrder.get(JSON.stringify([row.store_id, row.order_id])) || "[]") as string[],
     attemptEvidence: JSON.parse(attemptsByOrder.get(JSON.stringify([row.store_id, row.order_id])) || "null"),
+    propAccountIds: JSON.parse(text(row.prop_account_ids, "[]")) as string[],
     customerId: text(row.customer_key), country: text(row.billing_country, "Unknown"),
     status: text(row.status), revenueEligible: row.is_revenue_eligible === true || text(row.is_revenue_eligible) === "true",
     grossRevenue: number(row.gross_revenue_usd), refunded: number(row.refunded_usd),
@@ -1174,7 +1178,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
       openLots: number(row.open_lots), kycStatus: text(row.kyc_status), riskState: text(row.risk_state, "Unknown"),
       riskDetectionCount: number(row.risk_detection_count), financiallyEligible: row.financially_eligible === true || text(row.financially_eligible) === "true",
       readyToRequest: row.ready_to_request === true || text(row.ready_to_request) === "true",
-      estimatedWithdrawable: number(row.estimated_withdrawable_profit_usd), primaryStatus: text(row.primary_status),
+      estimatedWithdrawable: optionalNumber(row.estimated_withdrawable_profit_usd), primaryStatus: text(row.primary_status),
       reasonCodes: text(row.reason_codes), affiliateId: text(row.current_affiliate_id), affiliateName: text(row.current_affiliate_name),
       coverageKnown: row.coverage_known === true || text(row.coverage_known) === "true", coverageWarnings: text(row.coverage_warnings),
     };

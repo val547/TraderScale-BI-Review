@@ -323,19 +323,31 @@
       };
     });
 
-    var orders = (data.orders || []).filter(function (row) { return row.revenueEligible; }).map(function (row) {
+    var revenueOrders = (data.orders || []).filter(function (row) { return row.revenueEligible; });
+    var originByAccount = new Map();
+    revenueOrders.forEach(function (row) {
+      (row.propAccountIds || []).forEach(function (id) {
+        var prior = originByAccount.get(String(id));
+        originByAccount.set(String(id), prior === undefined || prior === row.id ? row.id : null);
+      });
+    });
+    var orders = revenueOrders.map(function (row) {
       var attribution = attributionByOrder[row.id] || null;
-      var account = attribution && attribution.accountIds
+      var directAccounts = (row.propAccountIds || []).filter(function (id) { return originByAccount.get(String(id)) === row.id; })
+        .map(function (id) { return accountsById[String(id)]; }).filter(Boolean);
+      var attributedAccount = attribution && attribution.accountIds
         ? attribution.accountIds.map(function (id) { return accountsById[String(id)]; }).find(Boolean)
         : null;
+      var account = directAccounts.length === 1 ? directAccounts[0] : attributedAccount;
       var profile = customerProfiles[row.customerId] || {};
       var affiliateId = attribution && attribution.status === 'attributed' ? attribution.id : null;
       var pnl = pnlByOrder[row.id] || null;
-      if (account) {
-        account.orderId = row.id;
-        account.channel = affiliateId ? 'Affiliate' : 'Unknown';
-        account.affiliateId = affiliateId;
-      }
+      var linkedAccounts = directAccounts.length ? directAccounts : account ? [account] : [];
+      linkedAccounts.forEach(function (linked) {
+        linked.orderId = row.id;
+        linked.channel = affiliateId ? 'Affiliate' : 'Unknown';
+        linked.affiliateId = affiliateId;
+      });
       return Object.assign(row, {
         id: row.id, date: row.date, customerId: row.customerId,
         canonicalCouponCodes: payload.quality && payload.quality.checkoutCouponsReady ? row.couponCodes : undefined,
@@ -885,13 +897,13 @@
     replaceArray(window.BIData.affiliates, adapted.affiliates);
     replaceArray(window.BIData.customers, adapted.customers);
     replaceArray(window.BIData.riskCases, (data.riskFindings || []).map(function (finding) {
-      return Object.assign(finding, {
+      return Object.assign({}, finding, {
         id: finding.id || (finding.rule + ':' + finding.accountNr),
         customerId: finding.customerId, customerName: finding.customerName,
         accountId: finding.accountId, account: finding.accountNr,
         programme: finding.programme, accountSize: finding.accountSize,
         country: finding.country, channel: finding.channel,
-        type: finding.rule, severity: finding.severity, status: 'Needs review',
+        type: finding.rule, sourceSeverity: finding.severity, severity: finding.severity === 'Breach' ? 'High' : finding.severity, status: 'Needs review',
         openedAt: finding.findingAt, rule: finding.rule,
         evidence: [finding.evidence, finding.symbol ? 'Symbol: ' + finding.symbol : ''].filter(Boolean)
       });

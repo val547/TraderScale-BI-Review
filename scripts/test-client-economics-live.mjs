@@ -155,4 +155,51 @@ assert.match(snapshot, /if \(source === "active"\) return "Active";/);
 assert.match(snapshot, /if \(source === "upgraded" \|\| row\.is_upgraded === true/);
 assert.match(snapshot, /SAFE_CAST\(REPLACE\(TRIM\(profit_percentage\), "%", ""\) AS FLOAT64\) AS growth_percentage/);
 
+const activeFunded = [
+  { id:'F1', login:'201', stage:'Funded', status:'Active', payoutAccrued:700, withdrawableCoverageKnown:true, awaitingPayment:200 },
+  { id:'F2', login:'202', stage:'Funded', status:'Active', accountCurrency:'USD', initialBalance:100_000, balance:102_000, recordedEquity:101_000, rewardShare:0.8 },
+  { id:'E1', login:'101', stage:'Evaluation', status:'Upgraded' },
+  { id:'X1', login:'203', stage:'Funded', status:'Upgraded', payoutAccrued:99999, withdrawableCoverageKnown:true },
+  { id:'U1', login:'204', stage:'Funded', status:'Active', accountCurrency:'USD', initialBalance:50_000, balance:60_000, rewardShare:0.8 },
+];
+const exposureContext={...context,local:{},data:{...context.data,demo:false,accounts:activeFunded,
+  orders:[
+    {id:'store:A',date:'2026-11-18',propAccountIds:['E1'],attemptEvidence:{start_login:'101',second_login:'201',funded_on:'2026-11-23'}},
+    {id:'store:B',date:'2026-11-18',propAccountIds:['F1','F2','X1']},
+    {id:'store:C',date:'2026-11-18',propAccountIds:['U1']},
+  ],
+}};
+const profitWithExposure=economics.getProfitability(exposureContext);
+assert.equal(profitWithExposure.totals.activeFunded,3,'Funded progression is linked, upgraded accounts are excluded and duplicate account links count once.');
+assert.equal(profitWithExposure.totals.unpaidRewards,1500,'Released exposure and the evidenced estimate sum once each. An approved request is not added twice.');
+assert.equal(profitWithExposure.totals.fundedWithExposure,2);
+assert.equal(profitWithExposure.totals.estimatedExposureAccounts,1);
+assert.equal(profitWithExposure.totals.approvedUnpaid,null);
+assert.equal(profitWithExposure.rows.find(row=>row.id==='Two Step').unpaidRewards,null,'Missing equity must never be reported as a zero-dollar exposure.');
+const bySize={...exposureContext,filters:{...filters,size:'100000'},local:{}};
+assert.equal(economics.getProfitability(bySize).totals.activeFunded,2);
+assert.equal(economics.getProfitability(bySize).totals.unpaidRewards,1500);
+assert.equal(economics.getProfitability({...exposureContext,data:{...exposureContext.data,orders:[]}}).totals.activeFunded,null);
+
+loadModule('risk-priority',testWindow);
+loadModule('profitable-risk',testWindow);
+const riskMapMarker = 'replaceArray(window.BIData.riskCases, (data.riskFindings || []).map(';
+const riskMapStart = connector.indexOf(riskMapMarker) + riskMapMarker.length;
+const riskMapEnd = connector.indexOf('    }));',riskMapStart)+5;
+const asCases = connector.slice(riskMapStart,riskMapEnd);
+const mapCase=Function('return '+asCases)();
+const alert = mapCase({id:'breach1',rule:'grid',severity:'Breach',accountId:'a1',accountNr:'1001',customerId:'trader-a'});
+const watch = mapCase({id:'watch1',rule:'grid',severity:'Watch',accountId:'b1',accountNr:'1002',customerId:'trader-b'});
+assert.equal(alert.sourceSeverity,'Breach');
+assert.equal(alert.severity,'High');
+const riskContext={ui,filters,local:{},data:{demo:false,asOf:'2026-12-08',riskCases:[alert,watch],accounts:[
+  {id:'a1',login:'1001',customerId:'trader-a',status:'Active',stage:'Funded',openPnl:20,realizedPnl:200},
+  {id:'a2',login:'1003',customerId:'trader-a',status:'Active',stage:'Evaluation',openPnl:-10,realizedPnl:-50},
+  {id:'b1',login:'1002',customerId:'trader-b',status:'Active',stage:'Funded',openPnl:125,realizedPnl:400},
+]}};
+const risk=testWindow.BIProfitableRisk.getReport(riskContext);
+assert.deepEqual(risk.rows.map(row=>[row.id,row.profit]),[['trader-a',160]],'Confirmed live breaches qualify and losing active accounts reduce portfolio profit.');
+riskContext.data.accounts[1].openPnl=null;
+assert.equal(testWindow.BIProfitableRisk.getReport(riskContext).coverageExcluded,1,'A missing P&L component excludes an unverified portfolio.');
+
 console.log('Live client economics, Active scope, Growth, consistency and drawdown checks passed.');

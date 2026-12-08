@@ -2940,9 +2940,70 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       return {...row, sizeCount:sizes.size, sizes:sortRows(children, local, 'size'), expanded};
     });
   }
+
+  function currentPurchaseExposure(data) {
+    const accountsById=new Map(), accountsByLogin=new Map();
+    for(const account of data.accounts||[]){
+      if(account.id) accountsById.set(String(account.id),account);
+      if(account.login){
+        const key=String(account.login);
+        accountsByLogin.set(key,accountsByLogin.has(key)?null:account);
+      }
+    }
+    const nonnegative=value=>Number.isFinite(value)&&value>=0;
+    const evidenceByOrder=new Map();
+    function accountEvidence(order){
+      if(evidenceByOrder.has(order.id)) return evidenceByOrder.get(order.id);
+      const attempt=order.attemptEvidence;
+      const ids=[...new Set([...(order.propAccountIds||[]),order.accountId].filter(Boolean).map(String))];
+      const logins=[...new Set([attempt?.start_login,attempt?.second_login,attempt?.third_login].filter(Boolean).map(String))];
+      const direct=ids.map(id=>accountsById.get(id));
+      const sources=[...direct,...logins.map(login=>direct.find(account=>account&&String(account.login)===login)||accountsByLogin.get(login))];
+      const accounts=sources.filter(Boolean);
+      const funded=accounts.filter(account=>account.stage==='Funded'&&account.status==='Active');
+      const complete=accounts.length>0&&sources.every(Boolean)&&
+        accounts.every(account=>account.stage!=='Unclassified'&&account.status!=='Unknown')&&
+        (!(attempt?.funded_on||accounts.some(account=>account.status==='Upgraded'))||accounts.some(account=>account.stage==='Funded'));
+      const result={funded,complete};
+      evidenceByOrder.set(order.id,result);
+      return result;
+    }
+    return (orders, expectedOrders=orders.length) => {
+      const funded=new Map();
+      let linkedPurchases=0;
+      for(const order of orders){
+        const evidence=accountEvidence(order);
+        if(evidence.complete) linkedPurchases++;
+        evidence.funded.forEach(account=>funded.set(account.id,account));
+      }
+      let fundedWithExposure=0,approvedCovered=0,estimates=0,unpaidRewards=0,approvedUnpaid=0;
+      for(const account of funded.values()){
+        const pending=nonnegative(account.awaitingPayment)?account.awaitingPayment:null;
+        const released=account.withdrawableCoverageKnown===true&&nonnegative(account.payoutAccrued)?account.payoutAccrued:null;
+        let estimate=null;
+        if(released===null&&account.accountCurrency==='USD'&&account.initialBalance>0&&
+          Number.isFinite(account.balance)&&Number.isFinite(account.recordedEquity)&&
+          nonnegative(account.rewardShare)&&account.rewardShare<=1){
+          estimate=cents(Math.max(0,Math.min(account.balance,account.recordedEquity)-account.initialBalance)*account.rewardShare);
+          estimates++;
+        }
+        if(pending!==null){approvedCovered++;approvedUnpaid+=pending;}
+        if(released!==null||estimate!==null||pending>0){
+          fundedWithExposure++;
+          unpaidRewards+=Math.max(released??estimate??0,pending??0);
+        }
+      }
+      const lineageComplete=linkedPurchases===expectedOrders;
+      return {activeFunded:lineageComplete||linkedPurchases||funded.size?funded.size:null,
+        linkedPurchases, lineageComplete, fundedWithExposure, estimatedExposureAccounts:estimates,
+        unpaidRewards:fundedWithExposure||(lineageComplete&&!funded.size)?cents(unpaidRewards):null,
+        approvedUnpaid:approvedCovered&&approvedCovered===funded.size?cents(approvedUnpaid):null};
+    };
+  }
   function liveProfitability(ctx, by) {
     const pnlSource = Array.isArray(ctx.data.affiliatePnl) ? ctx.data.affiliatePnl : [];
     const live = window.BIProductionConnector;
+    const exposure=currentPurchaseExposure(ctx.data);
     if (pnlSource.length && ctx.data.productionQuality && ctx.data.productionQuality.affiliatePnlReady) {
       const orderMap=new Map((ctx.data.orders||[]).map(order=>[String(order.id),order]));
       const selected = pnlSource.filter(row =>
@@ -2969,7 +3030,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
           newOrders:revenueRows.filter(row=>row.customerType==='new').length,repeatOrders:revenueRows.filter(row=>row.customerType==='existing').length,
           grossSales:netSales,discounts:0,refunds:0,chargebacks:0,netSales,rewardCost,processing:0,platform:0,commissions,
           acquisition:0,retainers:0,paidAcquisition:0,otherCosts:null,profit,margin:profit===null?null:pct(profit,netSales),
-          profitPerAccount:profit===null?null:orderIds.size?profit/orderIds.size:0,activeFunded:0,unpaidRewards:null,approvedUnpaid:null,
+          profitPerAccount:profit===null?null:orderIds.size?profit/orderIds.size:0,...exposure(rawOrders,orderIds.size),
           repeatShare:pct(revenueRows.filter(row=>row.customerType==='existing').length,revenueRows.length),refundRate:null,rawOrders,
           commissionComplete:complete,partialCoverage:!complete,commissionRecordedOrders:commissionRows.length,commissionMissingOrders:complete?0:1};
       };
@@ -2992,15 +3053,6 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       (ctx.filters.channel && ctx.filters.channel !== 'all');
     if (needsOrderScope) {
       const selectedOrders = ctx.data.filterOrders(ctx.filters);
-      const accountRows = ctx.data.filterAccounts ? ctx.data.filterAccounts(ctx.filters) : [];
-      const activeByGroup = new Map();
-      const activeBySize = new Map();
-      accountRows.filter(row=>row.stage==='Funded'&&row.status==='Active').forEach(row=>{
-        const key=String(by==='size'?row.accountSize:row.programme);
-        activeByGroup.set(key,(activeByGroup.get(key)||0)+1);
-        const sizeKey=JSON.stringify([String(row.programme),String(row.accountSize)]);
-        activeBySize.set(sizeKey,(activeBySize.get(sizeKey)||0)+1);
-      });
       const buckets = new Map();
       selectedOrders.forEach(order=>{
         const key=String(by==='size'?order.accountSize:order.programme);
@@ -3013,15 +3065,14 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
           grossSales:cents(orders.reduce((total,row)=>total+(Number(row.grossSales)||0),0)),discounts:cents(orders.reduce((total,row)=>total+(Number(row.discount)||0),0)),
           refunds:cents(orders.reduce((total,row)=>total+(Number(row.refund)||0),0)),chargebacks:cents(orders.reduce((total,row)=>total+(Number(row.chargeback)||0),0)),
           netSales,rewardCost:null,processing:null,platform:null,commissions:null,acquisition:null,retainers:null,paidAcquisition:null,otherCosts:null,profit:null,margin:null,profitPerAccount:null,
-          activeFunded:0,unpaidRewards:null,approvedUnpaid:null,repeatShare:null,refundRate:null,rawOrders:orders};
+          ...exposure(orders),repeatShare:null,refundRate:null,rawOrders:orders};
       };
       let rows=Array.from(buckets,([id,orders])=>Object.assign(aggregate(orders),{id,name:by==='size'?ctx.ui.money(Number(id)):id,kind:by,
-        totalAccounts:orders.length,immatureAccounts:0,matureAccounts:orders.length,cohortOrders:orders,horizon:14,oldestAge:0,youngestAge:0,activeFunded:activeByGroup.get(id)||0}));
+        totalAccounts:orders.length,immatureAccounts:0,matureAccounts:orders.length,cohortOrders:orders,horizon:14,oldestAge:0,youngestAge:0}));
       const q=String(defaults(ctx.local).econSearch).trim().toLowerCase();
       rows=sortRows(rows.filter(row=>!q||(row.name+' '+row.id).toLowerCase().includes(q)),defaults(ctx.local),by);
       const represented=rows.flatMap(row=>row.rawOrders),totals=aggregate(represented);
-      totals.activeFunded=Array.from(activeByGroup.values()).reduce((sum,value)=>sum+value,0);
-      return {view:by,horizon:14,rows:withProgrammeSizes(ctx,by,rows,buckets,(orders,programme,size)=>({...aggregate(orders),activeFunded:activeBySize.get(JSON.stringify([programme,size]))||0})),totals,selectedAccounts:totals.orders,matureAccounts:totals.orders,immatureAccounts:0,snapshot:ctx.data.asOf,live:true,costsAvailable:false};
+      return {view:by,horizon:14,rows:withProgrammeSizes(ctx,by,rows,buckets,aggregate),totals,selectedAccounts:totals.orders,matureAccounts:totals.orders,immatureAccounts:0,snapshot:ctx.data.asOf,live:true,costsAvailable:false};
     }
     const selected = source.filter(row =>
       (!live || !live.inDateRange || live.inDateRange(row.date)) &&
@@ -3039,8 +3090,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
         refunds:0, chargebacks:0, netSales, rewardCost, processing:0, platform:0, commissions:0,
         acquisition:0, retainers:0, paidAcquisition:0, otherCosts:null, profit,
         margin:pct(profit,netSales), profitPerAccount:orders?profit/orders:0,
-        activeFunded:rows.reduce((total,row)=>total+(Number(row.fundedAttempts)||0),0),
-        unpaidRewards:0, approvedUnpaid:rewardCost, repeatShare:0, refundRate:0, rawOrders:[]
+        ...exposure([],orders), repeatShare:0, refundRate:0, rawOrders:[]
       };
     };
     const buckets = new Map();
@@ -3272,7 +3322,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const programme=r.kind==='programme';
       const scope=nested?' data-programme="'+u.escape(r.programme)+'"':'';
       const name=programme?'<button type="button" class="table-link econ-programme-toggle" data-action="econ-toggle-programme" data-value="'+u.escape(r.id)+'" data-programme-key="'+u.escape(encodeURIComponent(r.id))+'" aria-expanded="'+r.expanded+'">'+u.icon('chevron',14)+u.escape(r.name)+'</button>':nested?'<button class="table-link" data-action="econ-detail" data-kind="size" data-id="'+u.escape(r.id)+'"'+scope+'>'+u.escape(r.name)+'</button>':u.detailButton(r);
-      const description=cohort?(r.immatureAccounts?r.immatureAccounts+' still maturing':'All accounts mature'):(programme?r.sizeCount+(r.sizeCount===1?' size · ':' sizes · '):'')+u.number(r.activeFunded)+' active funded today';
+      const description=cohort?(r.immatureAccounts?r.immatureAccounts+' still maturing':'All accounts mature'):(programme?r.sizeCount+(r.sizeCount===1?' size · ':' sizes · '):'')+fundedLabel(u,r);
       const label='<td><div class="econ-row-name">'+name+'<small>'+description+'</small></div></td>';
       const arrow=nested?'<button class="row-action" data-action="econ-detail" data-kind="size" data-id="'+u.escape(r.id)+'"'+scope+' aria-label="Explore '+u.escape(r.name)+'">'+u.icon('arrow',15)+'</button>':u.arrow(r);
       if(cohort && !r.matureAccounts) return '<tr class="econ-immature">' + label + '<td class="numeric">0 / ' + u.number(r.totalAccounts) + '</td><td colspan="6" class="econ-pending-cell">' + u.badge('Not yet mature', 'neutral') + '<span>Oldest account: ' + r.oldestAge + ' days · needs ' + report.horizon + '</span></td><td>' + u.arrow(r) + '</td></tr>';
@@ -3280,6 +3330,17 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     }
     const rows=report.rows.map(r=>renderRow(r)+(r.expanded?r.sizes.map(size=>renderRow(size,true)).join(''):'')).join('');
     return '<div class="table-wrap"><table class="data-table econ-table"><thead><tr>' + header + '</tr></thead><tbody>' + rows + '</tbody>' + (report.totals.orders ? '<tfoot><tr><td>Total' + (cohort ? ' · mature only' : '') + '</td><td class="numeric">' + u.number(report.totals.orders) + (cohort ? ' / ' + u.number(report.selectedAccounts) : '') + '</td>' + u.moneyCell(report.totals.netSales) + u.moneyCell(report.totals.rewardCost) + u.moneyCell(report.totals.otherCosts) + u.profitCell(report.totals.profit) + (cohort ? u.moneyCell(report.totals.profitPerAccount) : '') + '<td class="numeric">' + u.percent(report.totals.margin) + '</td><td></td></tr></tfoot>' : '') + '</table></div>';
+  }
+  function fundedLabel(ui,row) {
+    return row.activeFunded==null?'Active funded coverage unavailable':ui.number(row.activeFunded)+' active funded today'+(row.lineageComplete===false?' · partial coverage':'');
+  }
+  function exposureNote(ui,row) {
+    if(row.fundedWithExposure==null) return '';
+    const parts=[];
+    if(row.lineageComplete===false) parts.push(ui.number(row.linkedPurchases)+' of '+ui.number(row.orders)+' purchases fully linked');
+    if(row.activeFunded>0) parts.push(ui.number(row.fundedWithExposure)+' of '+ui.number(row.activeFunded)+' linked funded accounts with exposure data');
+    if(row.estimatedExposureAccounts>0) parts.push(ui.number(row.estimatedExposureAccounts)+' based on balance, equity and profit share before payout eligibility rules');
+    return parts.length?'<p>'+parts.join(' · ')+'.</p>':'';
   }
   function renderProfitability(ctx) {
     const l=defaults(ctx.local), u=helpers(ctx);
@@ -3308,7 +3369,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       (r.rows.length?profitTable(ctx,r):blank(ctx,'No purchases match this selection','Clear the report filters or choose a different date range.')) +
       '<div class="panel-footer econ-footnote">' + (cohort?'Maturity is checked per account. Accounts younger than the selected age are excluded from both totals and averages; they are never treated as zero profit.':'Profit before overheads uses the same contribution calculation as the original dashboard. It excludes fixed overheads and tax.') + '</div></section>' +
       (cohort?'<div class="econ-method-note">' + u.icon('info',18) + '<div><strong>A fair comparison needs the same amount of time.</strong><p>The comparison uses the selected account age. Purchases need enough observed history to enter the comparison, and costs are limited to the observed window.</p></div></div>':
-      '<div class="econ-bottom-grid"><section class="panel">' + u.head('How profit is calculated','Direct costs, once each') + (t.profit==null?'<div class="production-missing-source"><strong>No live cost allocation</strong><span>Net sales are filtered correctly. Connect country/channel-level direct costs to calculate profit and margin for this scope.</span></div>':'<div class="econ-waterfall">' + [['Net sales',t.netSales,''],['Allocated trader rewards',-t.rewardCost,'cost'],['Affiliate commissions',-t.commissions,'cost'],['Acquisition & retainers',-t.acquisition,'cost'],['Processing & platform',-(t.processing+t.platform),'cost'],['Profit before overheads',t.profit,'total']].map(([name,value,style]) => '<div class="econ-waterfall-row ' + style + '"><span>' + name + '</span><strong>' + u.money(value) + '</strong></div>').join('') + '</div>')+'</section><section class="panel econ-exposure-note">' + u.head('A separate view of payout exposure','Current snapshot for the same purchased accounts') + '<div class="panel-body"><span class="econ-eyebrow">UNPAID REWARDS</span><strong class="econ-large">' + (t.unpaidRewards==null?'Unavailable':u.money(t.unpaidRewards)) + '</strong><p>' + u.number(t.activeFunded) + ' active funded accounts'+(t.approvedUnpaid==null?'.':' · includes ' + u.money(t.approvedUnpaid) + ' already approved.')+'</p><div class="econ-method-note compact">' + u.icon('info',17) + '<p>Unpaid rewards measure possible future cash outflow. They are shown separately and are not deducted again from profit.</p></div><button class="text-link" data-page="accounts">Explore individual accounts ' + u.icon('arrow',14) + '</button></div></section></div>') + '</div>';
+      '<div class="econ-bottom-grid"><section class="panel">' + u.head('How profit is calculated','Direct costs, once each') + (t.profit==null?'<div class="production-missing-source"><strong>No live cost allocation</strong><span>Net sales are filtered correctly. Connect country/channel-level direct costs to calculate profit and margin for this scope.</span></div>':'<div class="econ-waterfall">' + [['Net sales',t.netSales,''],['Allocated trader rewards',-t.rewardCost,'cost'],['Affiliate commissions',-t.commissions,'cost'],['Acquisition & retainers',-t.acquisition,'cost'],['Processing & platform',-(t.processing+t.platform),'cost'],['Profit before overheads',t.profit,'total']].map(([name,value,style]) => '<div class="econ-waterfall-row ' + style + '"><span>' + name + '</span><strong>' + u.money(value) + '</strong></div>').join('') + '</div>')+'</section><section class="panel econ-exposure-note">' + u.head('A separate view of payout exposure','Current snapshot for the same purchased accounts') + '<div class="panel-body"><span class="econ-eyebrow">' + (t.estimatedExposureAccounts?'ESTIMATED UNPAID REWARDS':'UNPAID REWARDS') + '</span><strong class="econ-large">' + (t.unpaidRewards==null?'Unavailable':u.money(t.unpaidRewards)) + '</strong><p>' + fundedLabel(u,t)+(t.approvedUnpaid==null?'.':' · includes ' + u.money(t.approvedUnpaid) + ' already approved.')+'</p>'+exposureNote(u,t)+'<div class="econ-method-note compact">' + u.icon('info',17) + '<p>Unpaid rewards measure possible future cash outflow. They are shown separately and are not deducted again from profit.</p></div><button class="text-link" data-page="accounts">Explore individual accounts ' + u.icon('arrow',14) + '</button></div></section></div>') + '</div>';
   }
   function affiliateNavigation(ctx,report) {
     const u=helpers(ctx);
@@ -3365,6 +3426,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const html='<div class="econ-detail-hero"><span>'+(isCohort?'PROFIT AT DAY '+row.horizon:'PROFIT BEFORE OVERHEADS')+'</span><strong>'+(isCohort&&!row.matureAccounts?'—':commissionMoney(u,row.profit))+'</strong><small>'+u.number(row.orders)+' '+(isCohort?'mature ':'')+'account purchases · '+(row.orders?(row.margin===null?'Margin unavailable':u.percent(row.margin)+' margin'):'no mature observations')+'</small></div>' +
       (isCohort?'<div class="econ-method-note compact"><p>'+u.number(row.matureAccounts)+' of '+u.number(row.totalAccounts)+' accounts have '+row.horizon+' days of history. The remaining '+u.number(row.immatureAccounts)+' are excluded. Reward timing is fictional; no future expense is assumed.</p></div>':'') +
       trackingHTML+(affiliateKind?'<section class="detail-section"><h3>Commission earned</h3><div class="detail-grid"><div class="detail-item"><span>Recorded in this selection</span><strong>'+commissionMoney(u,row.commissions)+'</strong></div><div class="detail-item"><span>Commission coverage</span><strong>'+u.number(row.commissionRecordedOrders)+' / '+u.number(row.orders)+' orders</strong></div></div><p>Recorded commission on these purchases, excluding retainers. This is partner earnings attributed to the orders, not an approved, paid or outstanding balance. Missing or invalid commission makes the total and dependent P&L unavailable.</p></section>':'')+'<section class="detail-section"><h3>From sales to profit</h3><div class="econ-detail-costs">'+lines.map(([n,v])=>'<div class="'+(n==='Net sales'?'subtotal':n==='Profit before overheads'?'total':'')+'"><span>'+n+'</span><strong>'+(isCohort&&!row.matureAccounts?'—':commissionMoney(u,v))+'</strong></div>').join('')+'</div></section>' +
+      (!affiliateKind&&row.fundedWithExposure!=null?'<section class="detail-section"><h3>Payout exposure</h3><div class="detail-grid"><div class="detail-item"><span>'+(row.estimatedExposureAccounts?'Estimated unpaid rewards':'Unpaid rewards')+'</span><strong>'+commissionMoney(u,row.unpaidRewards)+'</strong></div><div class="detail-item"><span>Current funded accounts</span><strong>'+fundedLabel(u,row)+'</strong></div></div>'+exposureNote(u,row)+'</section>':'')+
       '<section class="detail-section"><h3>Customers behind these orders</h3><div class="detail-grid"><div class="detail-item"><span>Distinct customers</span><strong>'+u.number(row.customers)+'</strong></div><div class="detail-item"><span>New customers</span><strong>'+u.number(row.newCustomers)+'</strong></div><div class="detail-item"><span>Repeat customers</span><strong>'+u.number(row.repeatCustomers)+'</strong></div><div class="detail-item"><span>Repeat orders</span><strong>'+u.number(row.repeatOrders)+'</strong></div></div><p>New and repeat customer counts may overlap when a customer buys again in the same period.</p></section>' +
       '<section class="detail-section"><h3>Underlying accounts</h3>'+(rows.length?'<p>Latest '+rows.length+' of '+u.number(row.orders)+' measured purchases. Open an account for its trading results.</p><div class="mini-record-list">'+rows.map(o=>{const a=ctx.data.accounts.find(a=>a.id===o.accountId);return '<button class="record-link" data-action="account" data-id="'+u.escape(o.accountId)+'"><span><strong>'+u.escape(o.customerName)+'</strong><small>'+u.escape(o.programme)+' · '+u.money(o.accountSize)+' · #'+u.escape(a?a.login:o.accountId)+'<br>'+short(o.date)+' · '+u.escape(o.id)+(affiliateKind?'<br>Commission earned '+commissionMoney(u,recordedCommission(o.commission)):'')+'</small></span><span>'+u.money(o.netSales)+u.icon('arrow',14)+'</span></button>';}).join('')+'</div>':'<p>No accounts are old enough for this comparison yet.</p>')+'</section>' +
       '<div class="econ-method-note compact"><p>Fixed overheads and tax are excluded. Allocated reward expense is not a second cash payment. '+(affiliateKind?'Attributed sales are not proven incremental sales.':'Current unpaid rewards and future forecasts are separate measures.')+'</p></div>';
@@ -3376,7 +3438,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const report=affiliate?getAffiliateReport(ctx):getProfitability(ctx);
     return report.rows.map(r=>{
       const value=n=>r.kind==='cohort'&&!r.matureAccounts?'':n;
-      return {group:r.name,view:affiliate?report.mode:report.view,selected_programme:ctx.filters.programme||'all',selected_account_size:ctx.filters.size||'all',selected_period:ctx.filters.period||'mtd',selected_country:ctx.filters.country||'all',selected_channel:ctx.filters.channel||'all',traffic_type:r.trafficTypeLabel||'',affiliate_id:r.partnerId||'',tracking_method:r.kind==='tracking-code'?'code':r.kind==='tracking-link'?'link':'',discount_code:r.trackingCode||'',referral_link_id:r.linkId||'',code_attributed_orders:r.codeOrders==null?'':r.codeOrders,link_attributed_orders:r.linkOrders==null?'':r.linkOrders,orders:r.orders,total_accounts:r.totalAccounts==null?r.orders:r.totalAccounts,mature_accounts:r.matureAccounts==null?'':r.matureAccounts,comparison_days:r.kind==='cohort'?r.horizon:'',new_customers:r.newCustomers,repeat_customers:r.repeatCustomers,repeat_orders:r.repeatOrders,gross_sales:value(r.grossSales),discounts:value(r.discounts),refunds:value(r.refunds),chargebacks:value(r.chargebacks),net_sales:value(r.netSales),commissions:value(r.commissions),...(affiliate?{earned_commission_usd:r.commissions,commission_coverage_complete:r.commissionComplete,commission_recorded_orders:r.commissionRecordedOrders,commission_missing_orders:r.commissionMissingOrders,commission_basis:'Recorded per-order commission by purchase date; retainers excluded; not a payment balance'}:{}),retainers:value(r.retainers),other_acquisition:value(r.paidAcquisition),processing:value(r.processing),platform:value(r.platform),reward_expense:value(r.rewardCost),profit_before_overheads:value(r.profit),profit_margin_pct:value(r.margin===null?null:cents(r.margin)),snapshot:ctx.data.asOf,fictional_demo:true};
+      return {group:r.name,view:affiliate?report.mode:report.view,selected_programme:ctx.filters.programme||'all',selected_account_size:ctx.filters.size||'all',selected_period:ctx.filters.period||'mtd',selected_country:ctx.filters.country||'all',selected_channel:ctx.filters.channel||'all',traffic_type:r.trafficTypeLabel||'',affiliate_id:r.partnerId||'',tracking_method:r.kind==='tracking-code'?'code':r.kind==='tracking-link'?'link':'',discount_code:r.trackingCode||'',referral_link_id:r.linkId||'',code_attributed_orders:r.codeOrders==null?'':r.codeOrders,link_attributed_orders:r.linkOrders==null?'':r.linkOrders,orders:r.orders,total_accounts:r.totalAccounts==null?r.orders:r.totalAccounts,mature_accounts:r.matureAccounts==null?'':r.matureAccounts,comparison_days:r.kind==='cohort'?r.horizon:'',new_customers:r.newCustomers,repeat_customers:r.repeatCustomers,repeat_orders:r.repeatOrders,gross_sales:value(r.grossSales),discounts:value(r.discounts),refunds:value(r.refunds),chargebacks:value(r.chargebacks),net_sales:value(r.netSales),commissions:value(r.commissions),...(affiliate?{earned_commission_usd:r.commissions,commission_coverage_complete:r.commissionComplete,commission_recorded_orders:r.commissionRecordedOrders,commission_missing_orders:r.commissionMissingOrders,commission_basis:'Recorded per-order commission by purchase date; retainers excluded; not a payment balance'}:{}),retainers:value(r.retainers),other_acquisition:value(r.paidAcquisition),processing:value(r.processing),platform:value(r.platform),reward_expense:value(r.rewardCost),profit_before_overheads:value(r.profit),profit_margin_pct:value(r.margin===null?null:cents(r.margin)),snapshot:ctx.data.asOf,fictional_demo:ctx.data.demo!==false,...(!affiliate&&report.live?{active_funded:r.activeFunded??'',purchases_fully_linked:r.linkedPurchases,payout_exposure_usd:r.unpaidRewards??'',funded_with_exposure:r.fundedWithExposure,estimated_exposure_accounts:r.estimatedExposureAccounts}: {})};
     });
   }
   function onAction(action,el,ctx) {
@@ -5136,7 +5198,9 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     });
     const casesFor=account=>{
       const candidates=[...(riskCaseIndex.get('id:'+String(account.id))||[]),...(riskCaseIndex.get('login:'+String(account.login))||[])];
-      return [...new Set(candidates)].sort((a,b)=>riskCaseOrder.get(a)-riskCaseOrder.get(b)).filter(item=>((local.riskStatuses||{})[item.id]||item.status)!=='Resolved');
+      return [...new Set(candidates)].sort((a,b)=>riskCaseOrder.get(a)-riskCaseOrder.get(b)).filter(item=>
+        ((local.riskStatuses||{})[item.id]||item.status)!=='Resolved'&&
+        (data.demo!==false||(!item.accountId||String(item.accountId)===String(account.id))&&(!item.customerId||String(item.customerId)===String(account.customerId))));
     };
     const scoped=(data.accounts||[]).filter(a=>a.status==='Active'&&['programme','country','channel'].every(key=>!filters[key]||filters[key]==='all'||a[key]===filters[key])&&(!filters.size||filters.size==='all'||a.accountSize===Number(filters.size)));
     const activeClientCounts=new Map();scoped.forEach(a=>activeClientCounts.set(a.customerId,(activeClientCounts.get(a.customerId)||0)+1));
@@ -6927,7 +6991,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       ScopeProgramme:f.programme || 'all', ScopeSize:f.size || 'all', ScopeCountry:f.country || 'all', ScopeChannel:f.channel || 'all',
       EvidenceFilter:report.settings.evidence, FlaggedAccountStageFilter:report.settings.stage, Search:report.settings.search,
       AmountBasis:'Whole active portfolio, including losing accounts. Global scope qualifies clients through High-priority accounts.',
-      RewardBasis:'Approved + under review + not yet requested, counted once. Funded accounts only.', FictionalDemo:true
+      RewardBasis:'Approved + under review + not yet requested, counted once. Funded accounts only.', FictionalDemo:ctx.data.demo!==false
     }));
   }
 
