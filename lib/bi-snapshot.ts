@@ -190,7 +190,16 @@ function productPlan(row: Record<string, unknown>, accountSize?: unknown) {
   return [family, size, venue].filter(Boolean).join(" · ");
 }
 
-function accountStage(row: Record<string, unknown>) {
+function accountPlanCategory(row: Record<string, unknown>) {
+  return text(row.plan_category_name).toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function accountStage(row: Record<string, unknown>, status: string) {
+  const category = accountPlanCategory(row);
+  if (status === "Breached") return "Breached";
+  if (status === "Upgraded" || status === "Passed") return "Passed";
+  if (/^(funded|instantfunding|2stepfunded(?:5k)?)$/.test(category)) return "Funded";
+  if (/^(evaluation|phase[12](?:5k)?)$/.test(category)) return "Evaluation";
   const source = `${text(row.status)} ${text(row.plan)} ${text(row.plan_category_name)}`.toLowerCase();
   if (source.includes("breach")) return "Breached";
   if (source.includes("funded") || source.includes("funding") || source.includes("live") || source.includes("instant")) return "Funded";
@@ -199,6 +208,10 @@ function accountStage(row: Record<string, unknown>) {
 }
 
 function challengeFormat(row: Record<string, unknown>) {
+  const category = accountPlanCategory(row);
+  if (category === "evaluation") return "1-step";
+  if (category === "instantfunding") return "instant";
+  if (/^(phase[12]|2stepfunded)(?:5k)?$/.test(category)) return "2-step";
   const family = programmeFamily(row);
   if (family === "Instant") return "instant";
   if (family === "Speedy") return "1-step";
@@ -210,17 +223,21 @@ function challengePhase(row: Record<string, unknown>, stage: string) {
   if (stage === "Funded") return "funded";
   if (stage === "Passed") return "complete";
   const source = `${text(row.plan)} ${text(row.plan_category_name)}`.toLowerCase();
-  if (/\b(?:phase|step)\s*2\b/.test(source)) return 2;
-  if (/\b(?:phase|step)\s*1\b/.test(source)) return 1;
+  const category = accountPlanCategory(row);
+  if (/^phase2(?:5k)?$/.test(category) || /\b(?:phase|step)\s*2\b/.test(source)) return 2;
+  if (/^phase1(?:5k)?$/.test(category) || /\b(?:phase|step)\s*1\b/.test(source)) return 1;
   if (challengeFormat(row) === "1-step" && stage === "Evaluation") return 1;
   return null;
 }
 
 function accountStatus(row: Record<string, unknown>) {
-  const source = text(row.status).toLowerCase();
+  const source = text(row.status).trim().toLowerCase();
+  if (source === "upgraded" || row.is_upgraded === true || text(row.is_upgraded).toLowerCase() === "true") return "Upgraded";
+  if (source === "active") return "Active";
+  if (source === "passed") return "Passed";
   if (source.includes("breach")) return "Breached";
   if (source.includes("clos") || source.includes("disable") || source.includes("inactive")) return "Closed";
-  return "Active";
+  return text(row.status).trim() || "Unknown";
 }
 
 function payoutStatus(value: unknown) {
@@ -235,7 +252,7 @@ const ACCOUNTS_SQL = `
 WITH latest_accounts AS (
   SELECT account_id, account_nr, customer_id, status, platform, plan,
     plan_category_name, current_equity, current_balance, profit,
-    breached_at, created_at, updated_at,
+    breached_at, created_at, updated_at, is_upgraded,
     COALESCE(etl_updated_at, etl_loaded_at, updated_at, created_at) AS core_clock,
     etl_loaded_at, etl_updated_at
   FROM \`trader-scale-486213.trader_scale.src_prop_accounts\`
@@ -256,6 +273,7 @@ WITH latest_accounts AS (
     SAFE_CAST(total_trades AS INT64) AS total_trades,
     SAFE_CAST(win_rate AS FLOAT64) AS win_rate,
     SAFE_CAST(net_profit AS NUMERIC) AS net_profit,
+    SAFE_CAST(REPLACE(TRIM(profit_percentage), "%", "") AS FLOAT64) AS growth_percentage,
     consistency_top_day_profit_percentage, consistency_best_worst_day_profit_percentage,
     current_equity, daily_loss_equity_level, max_loss_equity_level
   FROM \`trader-scale-486213.trader_scale.fct_account_analytics\`
@@ -284,12 +302,12 @@ WITH latest_accounts AS (
 )
 SELECT a.account_id, CAST(a.account_nr AS STRING) AS account_login,
   a.customer_id, c.customer_nr, c.full_name AS customer_name, c.country,
-  IF(d.fetched_at > a.core_clock, COALESCE(d.status, a.status), a.status) AS status,
+  a.status, a.is_upgraded,
   a.platform, a.plan, a.plan_category_name, d.start_balance,
   d.currency, d.profit_share_percentage,
   IF(d.fetched_at > a.core_clock, COALESCE(d.current_balance, a.current_balance), a.current_balance) AS current_balance,
   IF(d.fetched_at > a.core_clock, COALESCE(d.current_equity, a.current_equity), a.current_equity) AS current_equity,
-  a.profit, x.first_trade_date, x.total_trades, x.win_rate, x.net_profit,
+  a.profit, x.first_trade_date, x.total_trades, x.win_rate, x.net_profit, x.growth_percentage,
   d.consistency_type, d.consistency_percentage AS consistency_threshold,
   x.consistency_top_day_profit_percentage, x.consistency_best_worst_day_profit_percentage,
   x.current_equity AS drawdown_equity, x.daily_loss_equity_level, x.max_loss_equity_level,
@@ -783,8 +801,8 @@ export async function buildSnapshot(serviceAccountJson: string) {
     const balance = optionalNumber(row.current_balance);
     const equity = optionalNumber(row.current_equity) ?? balance;
     const realizedPnl = trade ? optionalNumber(trade.net_realized) : null;
-    const stage = accountStage(row);
     const status = accountStatus(row);
+    const stage = accountStage(row, status);
     const share = optionalNumber(row.profit_share_percentage);
     const planSize = productSize(row);
     const consistencyType = text(row.consistency_type).trim();
@@ -793,6 +811,11 @@ export async function buildSnapshot(serviceAccountJson: string) {
     const consistency = consistencyType === "TopDayProfit" ? topDayScore
       : consistencyType === "BestWorstDayProfit" ? bestWorstDayScore : null;
     const drawdownEquity = optionalNumber(row.drawdown_equity);
+    const recordedGrowth = optionalNumber(row.growth_percentage);
+    // The same analytics row supplies the equity fallback while the native field is missing.
+    const equityGrowth = drawdownEquity !== null && initialBalance !== null && initialBalance > 0
+      ? (drawdownEquity - initialBalance) / initialBalance * 100 : null;
+    const growthPercentage = recordedGrowth ?? equityGrowth;
     const dailyLossEquityLevel = optionalNumber(row.daily_loss_equity_level);
     const maxLossEquityLevel = optionalNumber(row.max_loss_equity_level);
     return {
@@ -805,6 +828,8 @@ export async function buildSnapshot(serviceAccountJson: string) {
       country: text(row.country, "Unknown"), channel: "Unknown",
       openedAt: date(row.created_at), breachedAt: text(row.breached_at), stage, status,
       initialBalance, balance, equity, realizedPnl, openPnl: balance !== null && equity !== null ? equity - balance : null,
+      growthPercentage, growthSource: recordedGrowth !== null ? "Warehouse growth"
+        : equityGrowth !== null ? "Calculated from analytics equity" : null,
       dailyStartEquity: equity, dailyDrawdownUsed: null, dailyDrawdownLimit: null,
       maxDrawdownUsed: null, maxDrawdownLimit: null,
       drawdownEquity, dailyLossEquityLevel, maxLossEquityLevel,

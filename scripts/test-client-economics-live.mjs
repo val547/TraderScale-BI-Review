@@ -132,4 +132,27 @@ assert.equal(testWindow.BIPayoutConsistency.accountSummary('B', ruleContext).lim
 assert.match(snapshot, /consistencyType === "TopDayProfit" \? topDayScore\s*: consistencyType === "BestWorstDayProfit" \? bestWorstDayScore/);
 assert.match(snapshot, /x\.current_equity AS drawdown_equity, x\.daily_loss_equity_level, x\.max_loss_equity_level/);
 
-console.log('Live client economics, account consistency and drawdown checks passed.');
+
+const growthContext = {
+  ...accountContext, local: {},
+  data: { ...accountContext.data, accounts: [
+    { ...funded, id: 'green', growthPercentage: 1, realizedPnl: 100, openPnl: -200 },
+    { ...funded, id: 'red', growthPercentage: -1, realizedPnl: 100, openPnl: 0 },
+    { ...funded, id: 'missing-growth', growthPercentage: null },
+    { ...funded, id: 'upgraded', status: 'Upgraded', stage: 'Passed', growthPercentage: 10 },
+    { ...funded, id: 'passed', status: 'Passed', stage: 'Passed', growthPercentage: 10 },
+  ] },
+};
+const growthReport = analytics.getReport(growthContext);
+assert.equal(growthReport.counts.live, 3);
+assert.equal(growthReport.counts.profit, 1);
+assert.equal(growthReport.counts.profitUnknown, 1);
+assert.equal(growthReport.counts.consistency, 1);
+assert.equal(growthReport.accounts.find(row => row.id === 'green').inProfit, true);
+assert.equal(growthReport.accounts.find(row => row.id === 'red').inProfit, false);
+assert.match(snapshot, /a\.status, a\.is_upgraded,/);
+assert.match(snapshot, /if \(source === "active"\) return "Active";/);
+assert.match(snapshot, /if \(source === "upgraded" \|\| row\.is_upgraded === true/);
+assert.match(snapshot, /SAFE_CAST\(REPLACE\(TRIM\(profit_percentage\), "%", ""\) AS FLOAT64\) AS growth_percentage/);
+
+console.log('Live client economics, Active scope, Growth, consistency and drawdown checks passed.');
