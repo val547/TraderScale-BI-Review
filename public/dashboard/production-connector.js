@@ -787,6 +787,15 @@
   }
 
 
+  function payoutPerformance(row) {
+    if (row.payoutType !== "trader" || row.payoutCurrency !== "USD" ||
+        !["Approved", "Paid", "Completed"].includes(row.status)) return null;
+    const date = isoDate(row.approvedAt);
+    const amount = row.approvedShare;
+    return date && typeof amount === "number" && Number.isFinite(amount) && amount > 0
+      ? { date, amount: Math.round(amount * 100) / 100 } : null;
+  }
+
   function accountAwaitingPayments(data, quality) {
     if (!quality?.withdrawableReady || !Array.isArray(data.withdrawable?.accounts) || data.payouts.some(row => row.status === 'Approved' && typeof row.sourceStatus !== 'string')) return null;
     const pendingByAccount = new Map();
@@ -1686,7 +1695,7 @@
     loadCompetitorWhenNeeded();
   }
 
-  window.BIProductionConnector = { state: state, applySnapshot: applySnapshot, start: start, inDateRange: inDateRange, dateLabel: dateLabel, dateRange: dateRange, refreshPresentation: refreshPresentation, renderOwnerOverview: ownerOverviewPage, recordRenderTiming: recordRenderTiming, ensureOptionalPage: ensureOptionalPage, optionalStatus: optionalStatus };
+  window.BIProductionConnector = { state: state, applySnapshot: applySnapshot, start: start, inDateRange: inDateRange, dateLabel: dateLabel, dateRange: dateRange, refreshPresentation: refreshPresentation, renderOwnerOverview: ownerOverviewPage, recordRenderTiming: recordRenderTiming, ensureOptionalPage: ensureOptionalPage, optionalStatus: optionalStatus, payoutPerformance: payoutPerformance };
   function optionalStatus(module) {
     return optionalLoaded[module] ? 'ready' : optionalErrors[module] ? 'error' : 'loading';
   }

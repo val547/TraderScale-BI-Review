@@ -224,9 +224,9 @@ function accountStatus(row: Record<string, unknown>) {
 }
 
 function payoutStatus(value: unknown) {
-  const source = text(value).toLowerCase();
-  if (source.includes("paid") || source.includes("complete") || source.includes("processed")) return "Paid";
-  if (source.includes("approv")) return "Approved";
+  const source = text(value).trim().toLowerCase();
+  if (["paid", "complete", "completed", "processed"].includes(source)) return "Paid";
+  if (source === "approved") return "Approved";
   if (source.includes("reject") || source.includes("declin")) return "Rejected";
   return "Under review";
 }
@@ -837,7 +837,8 @@ export async function buildSnapshot(serviceAccountJson: string) {
       status, method: "Restricted", approvedAt,
       sourceStatus: text(row.status).trim().toLowerCase(), payoutType: text(row.payout_type).trim().toLowerCase(),
       payoutCurrency: text(row.account_currency).trim().toUpperCase(), approvedShare: optionalNumber(row.share_amount),
-      paidAt: status === "Paid" ? date(row.updated_at) : "",
+      // Axcera retains Date approved as the reporting date after automatic payment completes.
+      paidAt: status === "Paid" ? approvedAt : "",
       rejectedAt,
       decisionAt: approvedAt || rejectedAt,
       orderId: originatingStoreId && originatingOrderId ? `${originatingStoreId}:${originatingOrderId}` : "",
