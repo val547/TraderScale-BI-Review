@@ -87,7 +87,7 @@ function refreshSnapshot() {
     });
     const variants = new Map<string, { value: unknown; gzip: Buffer; brotli: Buffer; etag: string }>();
     for (const view of [
-      "core", "marketing", "rebuy", "accounts", "payouts", "orders", "profitability",
+      "core", "marketing", "owner-channels", "rebuy", "accounts", "payouts", "orders", "profitability",
       "affiliates", "affiliatePnl", "customers", "withdrawable", "riskFindings",
     ]) {
       const variantValue = snapshotView(value, view);

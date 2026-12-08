@@ -1237,6 +1237,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
       affiliatePnlReady: !affiliatePnlResult.error, affiliateSubmissionsReady: !submissionResult.error, customersReady: !customerResult.error,
       tradesReady: !tradeResult.error,
       marketingReady: !marketingChannelResult.error && !marketingCampaignResult.error && !marketingAttributionResult.error,
+      ownerChannelsReady: !marketingChannelResult.error && !marketingAttributionResult.error,
       withdrawableReady: !withdrawableResult.error,
       riskFindingsReady: !riskFindingsResult.error,
       journeyReady: !customerResult.error,
@@ -1278,6 +1279,21 @@ export function snapshotView(snapshot: unknown, view: string | null) {
     return { ...base, data: { ...data, marketing: null, rebuy: [] } };
   }
   if (view === "marketing") return { ...base, data: { marketing: data.marketing ?? null } };
+  if (view === "owner-channels") {
+    const marketing = data.marketing as {
+      provider: string; model: string; currency: string; revenueBasis: string;
+      coverageEnd: string;
+      channels: Array<{ date: string; channel: string; canonicalMatchedRevenue: number; attributedOrders: number }>;
+    } | null | undefined;
+    const ownerChannels = Array.isArray(marketing?.channels) ? {
+      provider: marketing.provider, model: marketing.model, currency: marketing.currency,
+      revenueBasis: marketing.revenueBasis, coverageEnd: marketing.coverageEnd,
+      channels: marketing.channels.map(({ date, channel, canonicalMatchedRevenue, attributedOrders }) => ({
+        date, channel, canonicalMatchedRevenue, attributedOrders,
+      })),
+    } : null;
+    return { ...base, data: { ownerChannels } };
+  }
   if (view === "rebuy") return { ...base, data: { rebuy: data.rebuy ?? [] } };
   const datasetViews = new Set([
     "accounts", "payouts", "orders", "profitability", "affiliates", "affiliatePnl",

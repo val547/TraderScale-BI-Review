@@ -10,6 +10,7 @@
   ];
   var OPTIONAL_ENDPOINTS = {
     marketing: '/api/bi/snapshot?view=marketing',
+    ownerChannels: '/api/bi/snapshot?view=owner-channels',
     rebuy: '/api/bi/snapshot?view=rebuy'
   };
   var state = {
@@ -80,6 +81,10 @@
         if (module === 'marketing') {
           state.snapshot.data.marketing = payload.data.marketing || null;
           window.BIData.productionMarketing = state.snapshot.data.marketing;
+        } else if (module === 'ownerChannels') {
+          var channels = payload.data.ownerChannels;
+          if (!channels || !Array.isArray(channels.channels)) throw new Error('Invalid ThoughtMetric channel data.');
+          window.BIData.productionOwnerChannels = channels;
         } else if (module === 'rebuy') {
           state.snapshot.data.rebuy = Array.isArray(payload.data.rebuy) ? payload.data.rebuy : [];
           window.BIData.productionRebuy = state.snapshot.data.rebuy;
@@ -607,7 +612,7 @@
       return { rejected: rejected, historyStart: source && source.historyStart || data.asOf, asOf: data.asOf,
         available: true, complete: false, illustrative: false, sourceNote: 'Live recorded rejection decisions.' };
     };
-    window.BIThoughtMetricData = window.BIData.productionMarketing || null;
+    window.BIThoughtMetricData = window.BIData.productionMarketing || window.BIData.productionOwnerChannels || null;
     if (window.BIRetentionQueueData) window.BIRetentionQueueData.getData = function (data) {
       var asOf = data.asOf || state.snapshot && state.snapshot.asOf || '';
       var snapshotEnd = Date.parse(asOf + 'T23:59:59.999Z');
@@ -1500,16 +1505,17 @@
       if (button.textContent.trim() === 'Compare October with September') button.textContent = 'Choose a reporting period';
     });
     if (!window.BIThoughtMetricData) {
+      var loadingChannels = optionalStatus('ownerChannels') === 'loading';
       var channelBadge = root.querySelector('.channels-source-badge');
       var channelTotal = root.querySelector('.channels-chart-meta strong');
       var channelEmptyTitle = root.querySelector('.channels-empty h3');
       var channelEmptyCopy = root.querySelector('.channels-empty p');
       var channelFooter = root.querySelector('.channels-footer .text-link');
-      if (channelBadge) channelBadge.textContent = 'No live data';
-      if (channelTotal) channelTotal.textContent = 'Unavailable';
-      if (channelEmptyTitle) channelEmptyTitle.textContent = 'No live data';
-      if (channelEmptyCopy) channelEmptyCopy.textContent = 'Connect the ThoughtMetric production source to populate this block.';
-      if (channelFooter) channelFooter.textContent = 'Live source not connected';
+      if (channelBadge) channelBadge.textContent = loadingChannels ? 'Loading' : 'Unavailable';
+      if (channelTotal) channelTotal.textContent = loadingChannels ? '—' : 'Unavailable';
+      if (channelEmptyTitle) channelEmptyTitle.textContent = loadingChannels ? 'Loading channel sales' : 'Channel sales unavailable';
+      if (channelEmptyCopy) channelEmptyCopy.textContent = loadingChannels ? 'Fetching ThoughtMetric attribution from the warehouse.' : 'ThoughtMetric attribution could not be loaded from the warehouse.';
+      if (channelFooter) channelFooter.textContent = loadingChannels ? 'Loading ThoughtMetric' : 'ThoughtMetric unavailable';
     }
     var profitCard = root.querySelector('.ov-value-card[data-id="profit"]');
     var ltvProfitReady = state.snapshot && state.snapshot.quality && state.snapshot.quality.affiliatePnlReady;
@@ -1691,6 +1697,7 @@
     }
     refreshPresentation();
     finishBoot();
+    if (!location.hash || location.hash === '#overview') ensureOptionalPage('overview');
     // Auxiliary files are not required to render the selected live-data page.
     // Parse them after the snapshot is visible so the competitor baseline does
     // not delay every dashboard visit.
@@ -1712,6 +1719,10 @@
   }
 
   function ensureOptionalPage(targetPage) {
+    if (targetPage === 'overview') {
+      if (state.mode === 'production' && !window.BIThoughtMetricData) void loadOptionalModule('ownerChannels');
+      return;
+    }
     var module = optionalModuleForPage(targetPage);
     if (state.mode !== 'production' || !module || optionalLoaded[module] || optionalRequests[module]) return;
     showOptionalLoader(targetPage);
