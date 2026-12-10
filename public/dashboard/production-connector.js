@@ -972,8 +972,12 @@
     return parts[0] + '-' + String(month).padStart(2, '0') + '-01';
   }
 
+  function reportingToday() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
   function presetRange(name) {
-    var today = state.snapshot.asOf;
+    var today = reportingToday();
     var year = today.slice(0, 4);
     var monthStart = today.slice(0, 7) + '-01';
     var weekStart = startOfWeek(today);
@@ -1038,6 +1042,8 @@
     var bounds = dateBounds();
     var start = state.dateAllTime ? bounds.min : state.dateStart;
     var end = state.dateAllTime ? bounds.max : state.dateEnd;
+    var calendarToday = reportingToday();
+    var maxSelectableDate = bounds.max > calendarToday ? bounds.max : calendarToday;
     var thisMonth = presetRange('this-month');
     var activePreset = state.pendingAllTime ? 'all'
       : start === thisMonth.start && end === thisMonth.end ? 'this-month' : '';
@@ -1055,8 +1061,8 @@
         + presets.map(function (preset) { return '<button data-production-preset="' + preset[0] + '" class="' + (preset[0] === activePreset ? 'active' : '') + '">' + preset[1] + '</button>'; }).join('')
         + '</aside><div class="live-date-main"><div class="live-date-tabs"><span>Reporting period</span></div>'
         + '<div class="live-date-summary" id="live-date-summary">' + escapeHtml(state.pendingAllTime ? 'All available warehouse history' : humanDate(start) + ' – ' + humanDate(end)) + '</div>'
-        + '<div class="live-date-fields"><label>From<input id="live-date-start" type="date" min="' + bounds.min + '" max="' + bounds.max + '" value="' + start + '"></label>'
-        + '<span>→</span><label>To<input id="live-date-end" type="date" min="' + bounds.min + '" max="' + bounds.max + '" value="' + end + '"></label></div>'
+        + '<div class="live-date-fields"><label>From<input id="live-date-start" type="date" min="' + bounds.min + '" max="' + maxSelectableDate + '" value="' + start + '"></label>'
+        + '<span>→</span><label>To<input id="live-date-end" type="date" min="' + bounds.min + '" max="' + maxSelectableDate + '" value="' + end + '"></label></div>'
         + '<p class="live-date-help">Dates use the warehouse reporting date in UTC.</p>'
         + '<footer><button class="btn btn-secondary" data-production-action="cancel-date-picker">Cancel</button>'
         + '<button class="btn btn-primary" data-production-action="apply-date-picker">Apply</button></footer></div></div>' : '')

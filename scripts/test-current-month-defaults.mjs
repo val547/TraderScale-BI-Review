@@ -20,4 +20,18 @@ assert.match(dashboard, /preset:valid\?\(l\.econMonthlyPreset\|\|'custom'\):'cur
 assert.doesNotMatch(dashboard, /filters\.period='90d'/,
   "opening Account Analytics must not replace the current-month period");
 
-console.log("current-month defaults: live pages and independent reports passed");
+const helpers = ["shiftDate", "startOfWeek", "startOfQuarter", "reportingToday", "presetRange"].map(name => {
+  const match = connector.match(new RegExp("^  function " + name + "\\([\\s\\S]*?^  }", "m"));
+  assert.ok(match, name);
+  return match[0];
+});
+class Dec10 extends Date {
+  constructor(...args) { super(...(args.length ? args : ["2026-12-10T09:00:00Z"])); }
+}
+const presetRange = new Function("Date", "state", "dateBounds", helpers.join("\n") + "\nreturn presetRange;")(
+  Dec10, { snapshot: { asOf: "2026-12-09" } }, () => ({ min: "2025-01-01", max: "2026-12-09" }));
+assert.deepEqual(presetRange("yesterday"), { start: "2026-12-09", end: "2026-12-09" });
+assert.deepEqual(presetRange("today"), { start: "2026-12-10", end: "2026-12-10" });
+assert.deepEqual(presetRange("this-month"), { start: "2026-12-01", end: "2026-12-10" });
+assert.deepEqual(presetRange("all"), { min: "2025-01-01", max: "2026-12-09" });
+console.log("Current month and calendar presets are independent of warehouse freshness.");
