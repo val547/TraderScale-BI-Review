@@ -27,10 +27,28 @@ const dashboardRoot = fileURLToPath(new URL("./public/dashboard/", import.meta.u
 const sessionValue = createHash("sha256").update(`traderscale-bi:${accessEmail}:${accessPassword}`).digest("hex");
 const cookieName = "traderscale_bi_session";
 const oauthStateCookie = "traderscale_google_oauth_state";
-const snapshotFreshMs = 24 * 60 * 60_000;
 const snapshotStaleMs = 7 * 24 * 60 * 60_000;
+const kyivClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Kyiv",
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hourCycle: "h23", hour: "2-digit", minute: "2-digit",
+});
+
+function kyivLocalMinute(timestamp: number) {
+  const parts = Object.fromEntries(kyivClock.formatToParts(timestamp).map(({ type, value }) => [type, Number(value)]));
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+}
+
+function nextSnapshotRefreshAt(timestamp: number) {
+  const local = new Date(kyivLocalMinute(timestamp));
+  const today = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), 5, 45);
+  const target = local.getTime() < today ? today : today + 24 * 60 * 60_000;
+  // At the scheduled hour Kyiv has already switched to the day's UTC offset.
+  return target - (kyivLocalMinute(target) - target);
+}
+
 type SnapshotCache = {
-  freshUntil: number;
+  refreshAt: number;
   staleUntil: number;
   generatedAt: number;
   value: unknown;
@@ -78,6 +96,7 @@ function send(response: ServerResponse, status: number, body: string, contentTyp
 
 function refreshSnapshot() {
   if (snapshotRefresh) return snapshotRefresh;
+  const startedAt = Date.now();
   snapshotRefresh = (async () => {
     const value = await buildSnapshot(serviceAccountJson);
     const generatedAt = Date.now();
@@ -104,7 +123,7 @@ function refreshSnapshot() {
       });
     }
     const cache = {
-      freshUntil: generatedAt + snapshotFreshMs,
+      refreshAt: nextSnapshotRefreshAt(startedAt),
       staleUntil: generatedAt + snapshotStaleMs,
       generatedAt,
       value,
@@ -123,23 +142,18 @@ function refreshSnapshot() {
 
 async function currentSnapshot() {
   const now = Date.now();
-  if (snapshotCache && snapshotCache.freshUntil > now) return snapshotCache;
-  if (snapshotCache && snapshotCache.staleUntil > now) {
-    void refreshSnapshot().catch((error) => {
-      console.error("Background BI snapshot refresh failed", error instanceof Error ? error.message : "Unknown error");
-    });
-    return snapshotCache;
-  }
+  if (snapshotCache && snapshotCache.staleUntil > now) return snapshotCache;
   return refreshSnapshot();
 }
 
-function warmSnapshotUntilReady() {
-  void refreshSnapshot().then(() => {
+function refreshSnapshotOnSchedule() {
+  void refreshSnapshot().then((cache) => {
     snapshotWarmupError = "";
+    setTimeout(refreshSnapshotOnSchedule, Math.max(0, cache.refreshAt - Date.now()));
   }).catch((error) => {
     snapshotWarmupError = error instanceof Error ? error.message : "Unknown error";
-    console.error("Initial BI snapshot warmup failed", snapshotWarmupError);
-    setTimeout(warmSnapshotUntilReady, 15_000);
+    console.error("Scheduled BI snapshot refresh failed", snapshotWarmupError);
+    setTimeout(refreshSnapshotOnSchedule, snapshotCache ? 5 * 60_000 : 15_000);
   });
 }
 
@@ -168,13 +182,8 @@ function sendSnapshot(request: IncomingMessage, response: ServerResponse, cache:
   const commonHeaders = {
     ...securityHeaders(),
     "content-type": "application/json; charset=utf-8",
-    // The warehouse result is still generated once per day in memory, but the
-    // browser must revalidate its ETag so a deployment cannot keep an older
-    // snapshot schema or attribution mapping for another 24 hours.
-    // The warehouse refresh cadence is daily. Keep an authenticated browser
-    // copy hot for one hour and allow it to be shown immediately while a new
-    // deployment or daily refresh revalidates in the background.
-    "cache-control": "private, max-age=3600, stale-while-revalidate=86400, stale-if-error=604800",
+    // Revalidate the cached browser copy against the scheduled warehouse snapshot.
+    "cache-control": "private, no-cache",
     etag,
     vary: "accept-encoding",
     "x-snapshot-age": String(Math.max(0, Math.floor((Date.now() - cache.generatedAt) / 1000))),
@@ -558,5 +567,5 @@ const server = createServer(async (request, response) => {
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`TraderScale BI listening on port ${port}`);
-  warmSnapshotUntilReady();
+  refreshSnapshotOnSchedule();
 });
