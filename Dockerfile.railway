@@ -5,6 +5,7 @@ ENV NODE_ENV=production
 
 COPY railway-server.ts ./railway-server.ts
 COPY lib/bi-snapshot.ts ./lib/bi-snapshot.ts
+COPY lib/creator-partners.ts ./lib/creator-partners.ts
 COPY public/dashboard ./public/dashboard
 
 EXPOSE 3000

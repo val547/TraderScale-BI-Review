@@ -1,11 +1,12 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { brotliCompressSync, constants as zlibConstants, createGzip, gzipSync } from "node:zlib";
-import { affiliateSnapshotDiagnostics, buildSnapshot, snapshotView } from "./lib/bi-snapshot.ts";
+import { affiliateSnapshotDiagnostics, attachCreatorPartners, buildSnapshot, snapshotView } from "./lib/bi-snapshot.ts";
+import { CreatorInputError, creatorFields, openCreatorRegistry, type CreatorPartner } from "./lib/creator-partners.ts";
 
 const port = Number(process.env.PORT || 3000);
 const serviceAccountJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
@@ -27,6 +28,13 @@ const dashboardRoot = fileURLToPath(new URL("./public/dashboard/", import.meta.u
 const sessionValue = createHash("sha256").update(`traderscale-bi:${accessEmail}:${accessPassword}`).digest("hex");
 const cookieName = "traderscale_bi_session";
 const oauthStateCookie = "traderscale_google_oauth_state";
+const creatorAdminCookie = "traderscale_creator_admin";
+const creatorAdminEmails = new Set([accessEmail, ...(process.env.BI_CREATOR_ADMIN_EMAILS || "").split(",").map((email) => email.trim().toLowerCase())].filter(Boolean));
+const creatorDbPath = process.env.BI_CREATOR_PARTNERS_DB_PATH ||
+  (process.env.RAILWAY_VOLUME_MOUNT_PATH ? join(process.env.RAILWAY_VOLUME_MOUNT_PATH, "creator-partners.sqlite") : "");
+let creatorRegistry: ReturnType<typeof openCreatorRegistry> | undefined;
+let lastCreatorPartners: CreatorPartner[] = [];
+let warehouseSnapshot: Awaited<ReturnType<typeof buildSnapshot>> | undefined;
 const snapshotStaleMs = 7 * 24 * 60 * 60_000;
 const kyivClock = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/Kyiv",
@@ -94,14 +102,11 @@ function send(response: ServerResponse, status: number, body: string, contentTyp
   response.end(body);
 }
 
-function refreshSnapshot() {
-  if (snapshotRefresh) return snapshotRefresh;
-  const startedAt = Date.now();
-  snapshotRefresh = (async () => {
-    const value = await buildSnapshot(serviceAccountJson);
-    const generatedAt = Date.now();
-    const gzip = gzipSync(JSON.stringify(value), { level: 6 });
-    const brotli = brotliCompressSync(JSON.stringify(value), {
+function publishSnapshot(raw: Awaited<ReturnType<typeof buildSnapshot>>, generatedAt: number, refreshAt: number) {
+    const value = attachCreatorPartners(raw, lastCreatorPartners);
+    const content = JSON.stringify(value);
+    const gzip = gzipSync(content, { level: 6 });
+    const brotli = brotliCompressSync(content, {
       params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
     });
     const variants = new Map<string, { value: unknown; gzip: Buffer; brotli: Buffer; etag: string }>();
@@ -123,7 +128,7 @@ function refreshSnapshot() {
       });
     }
     const cache = {
-      refreshAt: nextSnapshotRefreshAt(startedAt),
+      refreshAt,
       staleUntil: generatedAt + snapshotStaleMs,
       generatedAt,
       value,
@@ -133,6 +138,25 @@ function refreshSnapshot() {
       variants,
     } satisfies SnapshotCache;
     snapshotCache = cache;
+    return cache;
+}
+
+function refreshSnapshot() {
+  if (snapshotRefresh) return snapshotRefresh;
+  const startedAt = Date.now();
+  snapshotRefresh = (async () => {
+    const raw = await buildSnapshot(serviceAccountJson);
+    const generatedAt = Date.now();
+    if (creatorDbPath) {
+      try {
+        creatorRegistry ??= openCreatorRegistry(creatorDbPath);
+        lastCreatorPartners = creatorRegistry.read().partners;
+      } catch (error) {
+        console.error("Creator Partners registry unavailable", error instanceof Error ? error.message : "Unknown error");
+      }
+    }
+    const cache = publishSnapshot(raw, generatedAt, nextSnapshotRefreshAt(startedAt));
+    warehouseSnapshot = raw;
     return cache;
   })().finally(() => {
     snapshotRefresh = null;
@@ -232,6 +256,24 @@ function safeEqual(left: string, right: string) {
 
 function authenticated(request: IncomingMessage) {
   return safeEqual(cookies(request)[cookieName] || "", sessionValue);
+}
+
+function signCreatorAdmin(expires: string, identity: string) {
+  return createHmac("sha256", accessPassword).update("creator-admin:" + expires + ":" + identity).digest("hex");
+}
+
+function creatorAdminHeader(email: string) {
+  const expires = String(Date.now() + 43_200_000);
+  const identity = Buffer.from(email).toString("base64url");
+  const token = creatorAdminEmails.has(email) ? expires + "." + identity + "." + signCreatorAdmin(expires, identity) : "";
+  return `${creatorAdminCookie}=${token}; Path=/api/creator-partners; HttpOnly; Secure; SameSite=Strict; Max-Age=${token ? 43200 : 0}`;
+}
+
+function creatorAdmin(request: IncomingMessage) {
+  const [expires, identity, signature] = (cookies(request)[creatorAdminCookie] || "").split(".");
+  return /^\d{13}$/.test(expires || "") && Number(expires) > Date.now() && !!identity &&
+    creatorAdminEmails.has(Buffer.from(identity, "base64url").toString()) &&
+    safeEqual(signature || "", signCreatorAdmin(expires, identity));
 }
 
 function googleEmailAllowed(email: string) {
@@ -426,6 +468,7 @@ const server = createServer(async (request, response) => {
         location: "/",
         "set-cookie": [
           `${cookieName}=${sessionValue}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
+          creatorAdminHeader(email),
           `${oauthStateCookie}=; Path=/auth/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
         ],
       });
@@ -447,7 +490,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(303, {
       ...securityHeaders(),
       location: "/",
-      "set-cookie": `${cookieName}=${sessionValue}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`,
+      "set-cookie": [`${cookieName}=${sessionValue}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`, creatorAdminHeader(email)],
     });
     response.end();
     return;
@@ -459,6 +502,61 @@ const server = createServer(async (request, response) => {
     } else {
       response.writeHead(303, { ...securityHeaders(), location: "/login" });
       response.end();
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/creator-partners") {
+    const json = (status: number, data: unknown) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
+    if (!creatorAdmin(request)) {
+      json(403, { error: "Sign in with an authorized BI administrator account to manage Creator Partners." });
+      return;
+    }
+    if (!creatorDbPath) {
+      json(503, { error: "Creator Partners requires persistent storage on Railway." });
+      return;
+    }
+    try {
+      creatorRegistry ??= openCreatorRegistry(creatorDbPath);
+      const warehouseAffiliates = new Map<string, string>();
+      for (const row of warehouseSnapshot?.data.affiliatePnl || []) {
+        if (row.allocationBucket === "attributed" && row.affiliateId) warehouseAffiliates.set(row.affiliateId, row.affiliateName || row.affiliateId);
+      }
+      if (request.method === "GET") {
+        const quality = (snapshotCache?.value as ReturnType<typeof attachCreatorPartners> | undefined)?.quality;
+        json(200, { ...creatorRegistry.read(), fields: creatorFields,
+          attribution: quality && "creatorAttribution" in quality ? quality.creatorAttribution : null,
+          warehouseAffiliates: Array.from(warehouseAffiliates, ([id, name]) => ({ id, name })) });
+      } else if (request.method === "POST") {
+        const origin = appBaseUrl ? new URL(appBaseUrl).origin : "https://" + url.host;
+        if (request.headers.origin !== origin || !request.headers["content-type"]?.startsWith("application/json")) {
+          json(403, { error: "Same-origin JSON is required." });
+          return;
+        }
+        const input = JSON.parse(await readBody(request, 8 * 1024 * 1024));
+        const result = creatorRegistry.change(input?.version, input?.change, new Set(warehouseAffiliates.keys()));
+        const preview = input.change.action === "import" && input.change.preview === true;
+        if (!preview) lastCreatorPartners = creatorRegistry.read().partners;
+        if (!preview && warehouseSnapshot && snapshotCache) {
+          try {
+            publishSnapshot(warehouseSnapshot, snapshotCache.generatedAt, snapshotCache.refreshAt);
+          } catch (error) {
+            console.error("Creator Partners snapshot update failed", error instanceof Error ? error.message : "Unknown error");
+            json(200, { ...result, reportingPending: true });
+            return;
+          }
+        }
+        json(200, result);
+      } else {
+        json(405, { error: "Unsupported method." });
+      }
+    } catch (error) {
+      if (error instanceof CreatorInputError || error instanceof SyntaxError || (error instanceof Error && error.message === "Request body too large.")) {
+        json(error instanceof CreatorInputError ? error.status : 400, { error: error.message });
+      } else {
+        console.error("Creator Partners request failed", error instanceof Error ? error.message : "Unknown error");
+        json(503, { error: "The Creator Partners registry is temporarily unavailable." });
+      }
     }
     return;
   }

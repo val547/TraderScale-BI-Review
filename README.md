@@ -48,6 +48,27 @@ The Google OAuth client must allow this redirect URI:
 The public health check is `/health`; all dashboard files and the BI snapshot API
 are protected by an HttpOnly session cookie.
 
+### Creator Partners
+
+Mount a persistent Railway volume on the BI service before enabling the creator
+registry. The server stores `creator-partners.sqlite` under Railway's
+`RAILWAY_VOLUME_MOUNT_PATH`. To place it elsewhere on the same persistent
+volume, set `BI_CREATOR_PARTNERS_DB_PATH` to the absolute database path.
+
+The BI administrator (`BI_ACCESS_EMAIL`) can manage creators after signing in
+again. To enable other existing BI Google users, configure their exact work
+emails in `BI_CREATOR_ADMIN_EMAILS` as a comma-separated list. The general BI
+login allowlist still applies.
+
+Export the Google Sheet as CSV or TSV and use **Affiliates → Creator Partners →
+Import CSV or TSV**. Import uses the worksheet headers, including
+`post_title` as the coupon code. Blank imports preserve saved values.
+Registrations apply to matching historical orders. Editing a code retains
+its previous assignments, and archiving stops attribution of new checkouts
+while preserving history. Orders with conflicting warehouse attribution
+require a verified warehouse affiliate link before they can be attributed
+to the creator. The registry does not publish coupons to checkout systems.
+
 ## Feedback delivery
 
 Opening **Review feedback** captures the visible dashboard before the dialog is

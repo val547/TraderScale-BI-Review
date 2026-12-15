@@ -1,3 +1,7 @@
+import { creatorAffiliateId, creatorName, creatorOrderMatches, normalizeCreatorCode, type CreatorPartner } from "./creator-partners.ts";
+
+const snapshotTrafficRules = new WeakMap<object, (storeId: string, orderId: string, affiliateId: string) => string>();
+
 type ServiceAccount = {
   client_email: string;
   private_key: string;
@@ -60,7 +64,7 @@ async function accessToken(credential: ServiceAccount) {
     }),
   });
   if (!response.ok) throw new Error(`Google OAuth returned ${response.status}.`);
-  const payload = await response.json<{ access_token?: string }>();
+  const payload = await response.json() as { access_token?: string };
   if (!payload.access_token) throw new Error("Google OAuth returned no access token.");
   return payload.access_token;
 }
@@ -1232,7 +1236,7 @@ export async function buildSnapshot(serviceAccountJson: string) {
   const latestAttributedAffiliateDate = affiliates.filter((row) => row.status === "attributed" && row.id !== "unattributed")
     .map((row) => row.date).filter(Boolean).sort().at(-1) || "unknown";
 
-  return {
+  const snapshot = {
     schemaVersion: 1, mode: "production",
     asOf: new Date().toISOString().slice(0, 10), currency: "USD",
     quality: {
@@ -1262,6 +1266,99 @@ export async function buildSnapshot(serviceAccountJson: string) {
     },
     data: { accounts, payouts, orders, profitability, affiliates, affiliatePnl, customers, marketing,
       withdrawable: { accounts: withdrawableAccounts, run: withdrawableRun }, riskFindings, rebuy },
+  };
+  snapshotTrafficRules.set(snapshot, trafficTypeFor);
+  return snapshot;
+}
+
+export function attachCreatorPartners(snapshot: Awaited<ReturnType<typeof buildSnapshot>>, partners: CreatorPartner[]) {
+  if (!partners.length) return snapshot;
+  const data = snapshot.data;
+  const profiles = partners.map((partner) => ({
+    id: creatorAffiliateId(partner), name: creatorName(partner), archived: !!partner.archivedAt,
+  }));
+  const names = new Map(profiles.map((profile) => [profile.id, profile.name]));
+  const existing = new Map<string, Set<string>>();
+  for (const row of data.affiliatePnl) {
+    if (!row.storeId || !row.orderId) continue;
+    if (row.allocationBucket !== "attributed" && (row.componentType !== "revenue" || row.allocationBucket === "without_affiliate")) continue;
+    const key = row.storeId + ":" + row.orderId;
+    const ids = existing.get(key) ?? new Set<string>();
+    ids.add(row.affiliateId || "#unresolved");
+    existing.set(key, ids);
+  }
+  const { matches, conflicts } = creatorOrderMatches(
+    snapshot.quality.checkoutCouponsReady ? data.orders.filter((order) => order.revenueEligible) : [],
+    partners, existing,
+  );
+  const coverage = new Map<string, Set<string>>();
+  const trafficFor = snapshotTrafficRules.get(snapshot) ?? (() => snapshot.quality.affiliateSubmissionsReady ? "traditional" : "unrecorded");
+  const affiliatePnl = data.affiliatePnl.map((row) => {
+    const key = row.storeId + ":" + row.orderId;
+    const partner = matches.get(key);
+    const affiliateName = names.get(row.affiliateId) || row.affiliateName;
+    if (!partner || (row.affiliateId && row.affiliateId !== creatorAffiliateId(partner)) ||
+        !["without_affiliate", "attributed"].includes(row.allocationBucket)) {
+      return affiliateName === row.affiliateName ? row : { ...row, affiliateName };
+    }
+    const types = coverage.get(key) ?? new Set<string>();
+    types.add(row.componentType);
+    coverage.set(key, types);
+    return {
+      ...row, affiliateId: creatorAffiliateId(partner), affiliateName: creatorName(partner), allocationBucket: "attributed",
+      affiliateTrafficType: row.affiliateId ? row.affiliateTrafficType : trafficFor(row.storeId, row.orderId, creatorAffiliateId(partner)),
+    };
+  });
+  const ordersById = new Map(data.orders.map((order) => [order.id, order]));
+  function matchedCode(id: string, partner: CreatorPartner) {
+    const codes = ordersById.get(id)?.couponCodes.filter((code) => partner.codes.some((alias) => alias.code === normalizeCreatorCode(code))) || [];
+    return codes.length === 1 ? codes[0] : "";
+  }
+  const affiliates = data.affiliates.map((row) => {
+    const id = row.storeId + ":" + row.orderId;
+    const partner = matches.get(id);
+    return { ...row, name: names.get(row.id) || row.name, creatorCoupon: partner ? matchedCode(id, partner) : undefined };
+  });
+  const attributed = new Set(affiliates.map((row) => row.storeId + ":" + row.orderId));
+  for (const order of data.orders) {
+    const partner = matches.get(order.id);
+    if (!partner || attributed.has(order.id)) continue;
+    const separator = order.id.indexOf(":");
+    const storeId = order.id.slice(0, separator), orderId = order.id.slice(separator + 1);
+    const affiliateId = creatorAffiliateId(partner), affiliateName = creatorName(partner);
+    const affiliateTrafficType = trafficFor(storeId, orderId, affiliateId);
+    affiliates.push({
+      storeId, orderId, date: order.date, id: affiliateId, name: affiliateName, status: "attributed",
+      customerId: order.customerId, isNewCustomer: order.isNewCustomer, affiliateTrafficType, accountIds: [],
+      grossRevenue: order.grossRevenue, netRevenue: order.netRevenue, hasConflict: false, creatorCoupon: matchedCode(order.id, partner),
+    });
+    const base = {
+      date: order.date, allocationBucket: "attributed", storeId, orderId, affiliateId, affiliateName,
+      customerId: order.customerId, customerType: order.isNewCustomer ? "new" : "existing",
+      affiliateTrafficType, productName: order.productName, programme: order.programme,
+      programmeFamily: order.programmeFamily, platform: order.platform, accountSize: order.accountSize, country: order.country,
+    };
+    const known = coverage.get(order.id);
+    if (!known?.has("revenue")) affiliatePnl.push({ ...base, componentType: "revenue", amount: order.netRevenue, amountKnown: true, completenessStatus: "canonical_creator_coupon" });
+    for (const componentType of ["commission", "payout"]) {
+      if (!known?.has(componentType)) affiliatePnl.push({ ...base, componentType, amount: 0, amountKnown: false, completenessStatus: "creator_cost_not_released" });
+    }
+  }
+  const payouts = data.payouts.map((row) => {
+    const partner = !row.affiliateId && row.affiliateAllocationBucket === "without_affiliate" ? matches.get(row.orderId) : undefined;
+    if (!partner) return names.has(row.affiliateId) ? { ...row, affiliateName: names.get(row.affiliateId)! } : row;
+    const affiliateId = creatorAffiliateId(partner);
+    return {
+      ...row, affiliateId, affiliateName: creatorName(partner), channel: "Affiliate",
+      affiliateTrafficType: trafficFor(row.originatingStoreId, row.originatingOrderId, affiliateId),
+      affiliateAttributionSource: "Creator coupon on the released originating order",
+    };
+  });
+  return {
+    ...snapshot,
+    quality: { ...snapshot.quality, creatorAttribution: { matchedOrders: matches.size, conflicts }, warnings: [...snapshot.quality.warnings,
+      `Creator Partners: ${matches.size} coupon-matched orders and ${conflicts} ambiguous or conflicting orders.`] },
+    data: { ...data, affiliates, affiliatePnl, payouts, creatorPartners: profiles },
   };
 }
 
@@ -1299,6 +1396,7 @@ export function snapshotView(snapshot: unknown, view: string | null) {
     return { ...base, data: { ownerChannels } };
   }
   if (view === "rebuy") return { ...base, data: { rebuy: data.rebuy ?? [] } };
+  if (view === "affiliates") return { ...base, data: { affiliates: data.affiliates ?? [], creatorPartners: data.creatorPartners ?? [] } };
   const datasetViews = new Set([
     "accounts", "payouts", "orders", "profitability", "affiliates", "affiliatePnl",
     "customers", "withdrawable", "riskFindings",

@@ -206,6 +206,7 @@
         var first = parts[0].payload;
         var data = { marketing: null, rebuy: [] };
         parts.forEach(function (part) { data[part.name] = part.payload.data[part.name]; });
+        data.creatorPartners = parts.find(function (part) { return part.name === 'affiliates'; })?.payload.data.creatorPartners || [];
         return {
           payload: {
             schemaVersion: first.schemaVersion, mode: first.mode, asOf: first.asOf,
@@ -294,7 +295,7 @@
     var pnlByOrder = {};
     (data.affiliatePnl || []).forEach(function (row) {
       var key = String(row.storeId) + ':' + String(row.orderId);
-      if (!pnlByOrder[key]) pnlByOrder[key] = { commission: 0, payout: 0, revenueRows: 0, commissionRows: 0, payoutRows: 0, complete: true };
+      if (!pnlByOrder[key]) pnlByOrder[key] = { commission: 0, payout: 0, revenueRows: 0, commissionRows: 0, payoutRows: 0, complete: true, creatorCommissionMissing: false, creatorPayoutMissing: false };
       if (row.componentType === 'revenue') pnlByOrder[key].revenueRows += 1;
       if (row.componentType === 'commission') {
         pnlByOrder[key].commission += Number(row.amount) || 0;
@@ -305,6 +306,10 @@
         pnlByOrder[key].payoutRows += 1;
       }
       if (row.amountKnown === false) pnlByOrder[key].complete = false;
+      if (row.completenessStatus === 'creator_cost_not_released') {
+        if (row.componentType === 'commission') pnlByOrder[key].creatorCommissionMissing = true;
+        if (row.componentType === 'payout') pnlByOrder[key].creatorPayoutMissing = true;
+      }
     });
 
     var affiliateProfiles = {};
@@ -321,6 +326,13 @@
         id: row.affiliateId, name: row.affiliateName || row.affiliateId, initials: initials(row.affiliateName || row.affiliateId), country: 'Unknown',
         retainer: null, commissionRate: null
       };
+    });
+    (data.creatorPartners || []).forEach(function (row) {
+      var profile = affiliateProfiles[row.id];
+      if (!profile && row.archived) return;
+      affiliateProfiles[row.id] = Object.assign({
+        id: row.id, country: 'Unknown', retainer: null, commissionRate: null
+      }, profile, { name: row.name, initials: initials(row.name), creatorPartner: true, creatorArchived: row.archived });
     });
 
     var revenueOrders = (data.orders || []).filter(function (row) { return row.revenueEligible; });
@@ -360,11 +372,14 @@
         accountId: account ? account.id : '', country: row.country || profile.country || 'Unknown',
         channel: affiliateId ? 'Affiliate' : 'Unknown', affiliateId: affiliateId,
         affiliateTrafficType: affiliateId ? attribution.affiliateTrafficType || 'unrecorded' : null,
+        affiliateTrackingMethod: typeof attribution?.creatorCoupon === 'string' ? 'code' : undefined,
+        affiliateTrackingCode: attribution?.creatorCoupon || '',
+        creatorPayoutMissing: !!pnl?.creatorPayoutMissing,
         grossSales: Number(row.grossRevenue) || 0, discount: 0, refund: Number(row.refunded) || 0,
         chargeback: 0, pspFee: 0, platformCost: 0, acquisitionCost: 0,
-        commission: pnl ? pnl.commission : null,
-        payoutCost: pnl ? pnl.payout : null, netSales: Number(row.netRevenue) || 0,
-        contribution: pnl && pnl.revenueRows ? (Number(row.netRevenue) || 0) - pnl.commission - pnl.payout : null,
+        commission: pnl && !pnl.creatorCommissionMissing ? pnl.commission : null,
+        payoutCost: pnl && !pnl.creatorPayoutMissing ? pnl.payout : null, netSales: Number(row.netRevenue) || 0,
+        contribution: pnl && pnl.revenueRows && !pnl.creatorCommissionMissing && !pnl.creatorPayoutMissing ? (Number(row.netRevenue) || 0) - pnl.commission - pnl.payout : null,
         isNewCustomer: !!row.isNewCustomer, liveCostCoverage: !!(pnl && pnl.revenueRows), partialCostCoverage: !!(pnl && !pnl.complete)
       });
     });
@@ -511,9 +526,9 @@
         var knownCommissions = commissions.filter(function (row) { return row.amountKnown !== false; });
         var knownPayouts = payouts.filter(function (row) { return row.amountKnown !== false; });
         var netSales = total(knownRevenue, 'amount');
-        var commission = total(knownCommissions, 'amount');
-        var payoutCost = total(knownPayouts, 'amount');
-        var contribution = netSales - commission - payoutCost;
+        var commission = commissions.some(function (row) { return row.completenessStatus === 'creator_cost_not_released'; }) ? null : total(knownCommissions, 'amount');
+        var payoutCost = payouts.some(function (row) { return row.completenessStatus === 'creator_cost_not_released'; }) ? null : total(knownPayouts, 'amount');
+        var contribution = commission === null || payoutCost === null ? null : netSales - commission - payoutCost;
         var observedTypes = new Set(revenue.map(function (row) { return row.affiliateTrafficType || 'unrecorded'; }));
         var observedType = trafficType || (observedTypes.size === 1 ? observedTypes.values().next().value : observedTypes.size > 1 ? 'mixed' : 'unrecorded');
         var typeLabels = { 'fast-track': 'Fast Track', traditional: 'Prop firm affiliates', mixed: 'Multiple traffic types', unrecorded: 'Traffic type unavailable' };
@@ -527,7 +542,9 @@
           cac: null, ltv: null, margin: contribution !== null && netSales ? contribution / netSales * 100 : null,
           commissionComplete: complete, partialCoverage: !complete, trafficType: observedType, trafficTypes: [...observedTypes], trafficTypeLabel: typeLabels[observedType]
         });
-        }).filter(function (affiliate) { return affiliate.orders > 0; }).sort(function (a, b) { return b.netSales - a.netSales; });
+        }).filter(function (affiliate) {
+          return affiliate.orders > 0 || (!trafficType && affiliate.creatorPartner && !affiliate.creatorArchived);
+        }).sort(function (a, b) { return b.netSales - a.netSales; });
       });
     };
     data.getAffiliatePnl = data.getAffiliates;

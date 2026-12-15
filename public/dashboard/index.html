@@ -3141,8 +3141,9 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   function affiliateTotals(orders,data){
     const total=totals(orders,data),values=orders.map(order=>recordedCommission(order.commission)),missing=values.filter(value=>value===null).length;
     const commissions=missing?null:cents(values.reduce((n,value)=>n+value,0));
-    const profit=missing?null:cents(total.netSales-commissions-total.rewardCost-total.processing-total.platform-total.acquisition);
-    return {...total,commissions,profit,margin:profit===null?null:pct(profit,total.netSales),profitPerAccount:profit===null?null:orders.length?profit/orders.length:0,otherCosts:missing?null:total.otherCosts,commissionComplete:missing===0,commissionRecordedOrders:orders.length-missing,commissionMissingOrders:missing};
+    const rewardCost=orders.some(order=>order.creatorPayoutMissing)?null:total.rewardCost;
+    const profit=missing||rewardCost===null?null:cents(total.netSales-commissions-rewardCost-total.processing-total.platform-total.acquisition);
+    return {...total,rewardCost,commissions,profit,margin:profit===null?null:pct(profit,total.netSales),profitPerAccount:profit===null?null:orders.length?profit/orders.length:0,otherCosts:missing?null:total.otherCosts,commissionComplete:missing===0,commissionRecordedOrders:orders.length-missing,commissionMissingOrders:missing};
   }
   const affiliatePerformanceColumns=[
     ['orders','Orders'],['newCustomers','New customers'],['repeatCustomers','Repeat customers'],
@@ -3195,7 +3196,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const type = affiliate ? affiliate.trafficType || trafficType(orders[0],ctx.data) : '';
       const code = mode === 'codes' ? orders[0].affiliateTrackingCode : '';
       const link = mode === 'links' ? orders[0].affiliateLinkId : '';
-      const name = mode === 'partners' ? affiliate.name : mode === 'codes' ? code : mode === 'links' ? affiliate.name : id === 'NO_CODE' ? 'No code' : id;
+      const name = mode === 'partners' ? affiliate.name : mode === 'codes' ? code || 'Multiple recorded codes' : mode === 'links' ? affiliate.name : id === 'NO_CODE' ? 'No code' : id;
       const secondary = mode === 'partners' ? trafficLabels[type] + ' · ' + affiliate.country : mode === 'codes' ? affiliate.name : mode === 'links' ? link : id === 'NO_CODE' ? 'Undiscounted purchases' : 'Fictional business-wide promotion';
       return Object.assign(affiliateTotals(orders,ctx.data), {id,name,partnerId,partnerName:affiliate?affiliate.name:'',country:affiliate?affiliate.country:'',initials:mode==='codes'?'%':affiliate?affiliate.initials:'%',kind:mode==='partners'?'partner':mode==='codes'?'tracking-code':mode==='links'?'tracking-link':'promotion',trafficType:type,trafficTypeLabel:trafficLabels[type]||'',trackingCode:code,linkId:link,secondary,codeOrders:orders.filter(o=>o.affiliateId&&trackingMethod(o)==='code').length,linkOrders:orders.filter(o=>o.affiliateId&&trackingMethod(o)==='link').length});
     });
@@ -3234,9 +3235,12 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const typeRows=[{...combine(fastRows),id:'fast-track',name:'Fast Track',kind:'traffic',trafficType:'fast-track',trafficTypeLabel:'Fast Track',partners:fastRows.length},
         {...combine(traditionalRows),id:'traditional',name:'Organic',kind:'traffic',trafficType:'traditional',trafficTypeLabel:'Organic',partners:traditionalRows.length}];
       const scoped=type==='fast-track'?fastRows:type==='traditional'?traditionalRows:type==='offers'?[]:liveRows;
-      const rows=mode==='overview'?typeRows:mode==='partners'?sortAffiliateRows(scoped,l.econAffSort,affiliateSortDirection(l)):[];
-      const totals=combine(scoped);
-      return {type,mode,rows,typeRows,totals,scopeTotals:totals,partners:scoped.length,partnerRows:sortAffiliateRows(liveRows,l.econAffSort,affiliateSortDirection(l)),
+      const codeRows=mode==='codes'?affiliateOrders.filter(order=>order.affiliateTrackingMethod==='code'&&trafficType(order,ctx.data)===type):[];
+      const q=String(l.econAffSearch).trim().toLowerCase();
+      const matchingCodes=acquisitionGroups(codeRows,'codes',ctx).filter(row=>!q||[row.name,row.partnerName].join(' ').toLowerCase().includes(q));
+      const rows=mode==='overview'?typeRows:sortAffiliateRows(mode==='partners'?scoped:matchingCodes,l.econAffSort,affiliateSortDirection(l));
+      const scopeTotals=combine(scoped),totals=mode==='codes'&&codeRows.length?affiliateTotals(rows.flatMap(row=>row.rawOrders),ctx.data):scopeTotals;
+      return {type,mode,rows,typeRows,totals,scopeTotals,partners:scoped.filter(row=>row.orders>0).length,partnerRows:sortAffiliateRows(liveRows,l.econAffSort,affiliateSortDirection(l)),
         leaders:sortAffiliateRows(scoped,'profit').slice(0,4),selectedOrders:totals.orders,tracking:[],dualSignalOrders:0};
     }
     const scope=type==='offers'?all:affiliateOrders.filter(o=>type==='overview'||trafficType(o,ctx.data)===type);
@@ -7799,11 +7803,13 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const affiliateIds=new Set(rows.map(row=>row.affiliateId).filter(Boolean)),countries=new Set(rows.map(row=>row.country).filter(Boolean));
       const components=preparedComponents||data.affiliatePnl.filter(row=>row.allocationBucket==='attributed'&&row.date>=range[0]&&row.date<=range[1]&&affiliateIds.has(row.affiliateId)&&(!countries.size||countries.has(row.country)));
       const revenue=components.filter(row=>row.componentType==='revenue'&&row.amountKnown!==false),commissionsRows=components.filter(row=>row.componentType==='commission'&&row.amountKnown!==false),payoutRows=components.filter(row=>row.componentType==='payout'&&row.amountKnown!==false);
-      const complete=components.every(row=>row.amountKnown!==false),netSales=sum(revenue,'amount'),commissions=sum(commissionsRows,'amount'),rewards=sum(payoutRows,'amount');
+      const complete=components.every(row=>row.amountKnown!==false),netSales=sum(revenue,'amount');
+      const missingCreatorCost=key=>components.some(row=>row.componentType===key&&row.amountKnown===false&&row.completenessStatus==='creator_cost_not_released');
+      const commissions=missingCreatorCost('commission')?null:sum(commissionsRows,'amount'),rewards=missingCreatorCost('payout')?null:sum(payoutRows,'amount');
       const orderKeys=new Set(revenue.map(row=>String(row.storeId)+':'+String(row.orderId))),customers=[...new Set(revenue.map(row=>row.customerId).filter(Boolean))];
       const newCustomers=new Set(revenue.filter(row=>row.customerType==='new').map(row=>row.customerId).filter(Boolean)).size;
       const existingCustomers=new Set(revenue.filter(row=>row.customerType==='existing').map(row=>row.customerId).filter(Boolean)).size;
-      const profit=round(netSales-commissions-rewards);
+      const profit=commissions===null||rewards===null?null:round(netSales-commissions-rewards);
       return {orders:orderKeys.size,customers:customers.length,newCustomers,existingCustomers,repeatCustomers:existingCustomers,
         grossSales:sum(rows,'grossSales'),discounts:sum(rows,'discount'),refunds:sum(rows,'refund'),chargebacks:sum(rows,'chargeback'),
         netSales,commissions,commissionComplete:complete,partialCoverage:!complete,commissionRecordedOrders:commissionsRows.length,commissionMissingOrders:complete?0:orderKeys.size,
@@ -7901,12 +7907,14 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
         profit:c.profit,netSales:c.netSales,commissions:c.commissions,orders:c.orders,margin:c.margin};
       row.decision=decide(row);return row;
     };
-    const partnerIds=[...new Set(relevant.map(o=>o.affiliateId))],countries=[...new Set(relevant.map(o=>o.country))],pairs=[...new Map(relevant.map(o=>[o.affiliateId+'|'+o.country,[o.affiliateId,o.country]])).values()];
+    const activeCreatorIds=settings.trafficType==='all'?data.affiliates.filter(a=>a.creatorPartner&&!a.creatorArchived).map(a=>a.id):[];
+    const participatingPartners=new Set(relevant.map(o=>o.affiliateId));
+    const partnerIds=[...new Set([...participatingPartners,...activeCreatorIds])],countries=[...new Set(relevant.map(o=>o.country))],pairs=[...new Map(relevant.map(o=>[o.affiliateId+'|'+o.country,[o.affiliateId,o.country]])).values()];
     const partners=partnerIds.map(id=>build('partner',id,'')),geos=countries.map(country=>build('country','',country)),combinations=pairs.map(([id,country])=>build('partnerCountry',id,country));
     const allGroups=[...partners,...geos,...combinations],groups=settings.dimension==='partner'?partners:settings.dimension==='country'?geos:combinations;
     const search=settings.search.toLowerCase();
     const selected=groups.filter(row=>(!search||[row.name,row.trafficLabel,row.decision.label].join(' ').toLowerCase().includes(search))&&(settings.signal==='all'||settings.signal==='growing'&&row.growing||settings.signal===row.decision.key||settings.signal==='decline'&&row.declining));
-    const chartSource=groups.filter(row=>!search||[row.name,row.trafficLabel,row.decision.label].join(' ').toLowerCase().includes(search));
+    const chartSource=groups.filter(row=>(row.kind!=='partner'||participatingPartners.has(row.affiliateId))&&(!search||[row.name,row.trafficLabel,row.decision.label].join(' ').toLowerCase().includes(search)));
     const rows=sortTableRows(selected.filter(row=>matchesTableFilters(row,settings.columnFilters)),settings.sort,settings.direction);
     const pageCount=Math.max(1,Math.ceil(rows.length/10)),page=Math.min(settings.page,pageCount-1);
     const chartSorted=chartSource.slice().sort((a,b)=>ranked(b[settings.metric])-ranked(a[settings.metric])||a.name.localeCompare(b.name)),chartPageCount=Math.max(1,Math.ceil(chartSorted.length/CHART_PAGE_SIZE)),chartPage=Math.min(settings.chartPage,chartPageCount-1);
@@ -7915,7 +7923,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     const geoCandidates=combinations.filter(row=>row.decision.key==='scale').sort((a,b)=>b.profit-a.profit);
     return {settings,windows,dimensions,rows,page,pageCount,pageRows:rows.slice(page*10,(page+1)*10),tableActions:[...new Set(groups.map(row=>row.decision.label))].sort(),chartRows:chartSorted.slice(chartPage*CHART_PAGE_SIZE,(chartPage+1)*CHART_PAGE_SIZE),chartPage,chartPageCount,chartTotal:chartSorted.length,
       partners,geos,combinations,allGroups,growth:growthFor(current,previous,windows,partners,data,liveComponents?componentsByDay:null),totals:portfolio,previous:priorTotals,scaleCandidates,decliners,geoCandidates,
-      summary:{partners:partners.length,growing:partners.filter(r=>r.growing).length,declining:decliners.length,scale:scaleCandidates.length,profit:portfolio.profit,profitChange:priorTotals&&portfolio.profit!==null&&priorTotals.profit!==null?round(portfolio.profit-priorTotals.profit):null,commissions:portfolio.commissions,commissionChange:commissionChange(portfolio,priorTotals)},
+      summary:{partners:participatingPartners.size,growing:partners.filter(r=>r.growing).length,declining:decliners.length,scale:scaleCandidates.length,profit:portfolio.profit,profitChange:priorTotals&&portfolio.profit!==null&&priorTotals.profit!==null?round(portfolio.profit-priorTotals.profit):null,commissions:portfolio.commissions,commissionChange:commissionChange(portfolio,priorTotals)},
       thresholds:defaultThresholds,snapshot:data.asOf};
   }
 
@@ -9811,6 +9819,11 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
     if (view === 'all') {
       const existing = new Set(rows.map(row => row.id));
       rows.push(...Array.from(expenses, ([id,cost])=>({id,name:cost.name,orders:0,sales:0,change:null})).filter(row=>!existing.has(row.id)));
+      if (report.settings.trafficType === 'all') {
+        const shown = new Set(rows.map(row => row.id));
+        rows.push(...[...partners.values()].filter(partner=>partner.creatorPartner&&!partner.creatorArchived&&!shown.has(partner.id))
+          .map(partner=>({id:partner.id,name:partner.name,orders:0,sales:0,change:null})));
+      }
     }
     for (const row of rows) {
       const cost = expenses.get(row.id);
@@ -12209,7 +12222,8 @@ function journeyWorkspace(ctx){const active=local.journeyView==='portfolios'?'po
 function affiliateWorkspace(ctx){
   const active=['growth','activation','reports'].includes(local.affiliatesView)?local.affiliatesView:'growth';
   const views=[['growth','Performance & growth'],['activation','Onboarding & activation'],['reports','Partner reports'],['affiliate-value','Customer value & payback'],['growth-concentration','Growth concentration']];
-  const switcher='<div class="aff-workspace-switch"><label>Affiliate workspace<select data-affiliate-workspace-view aria-label="Affiliate workspace">'+views.map(([key,label])=>option(key,label,active)).join('')+'</select></label><p>Review partner performance, track newly added affiliates and see when they start producing.</p></div>';
+  const creatorAdmin=ctx.data.demo===false?'<a class="btn btn-secondary" href="/creator-partners.html">Creator Partners</a>':'';
+  const switcher='<div class="aff-workspace-switch"><label>Affiliate workspace<select data-affiliate-workspace-view aria-label="Affiliate workspace">'+views.map(([key,label])=>option(key,label,active)).join('')+'</select></label><p>Review partner performance, track newly added affiliates and see when they start producing.</p>'+creatorAdmin+'</div>';
   if(active==='activation')return switcher+'<div class="no-live-data"><p class="no-live-kicker">COUPON TOOL</p><h2>Onboarding &amp; activation</h2><p>This view uses the authenticated Coupon Tool source. It will become available once the live integration is connected.</p></div>';
   return switcher+(active==='growth'?window.BIAffiliateGrowth.render(ctx):window.BIEconomics.renderAffiliates(ctx));
 }
