@@ -1,5 +1,11 @@
 import { creatorAffiliateId, creatorName, creatorOrderMatches, normalizeCreatorCode, type CreatorPartner } from "./creator-partners.ts";
 
+const competitionAccountsBySnapshot = new WeakMap<object, import("./competition-accounts.ts").CompetitionSource[]>();
+
+export function competitionAccounts(snapshot: object) {
+  return competitionAccountsBySnapshot.get(snapshot) || [];
+}
+
 const snapshotTrafficRules = new WeakMap<object, (storeId: string, orderId: string, affiliateId: string) => string>();
 
 type ServiceAccount = {
@@ -1267,6 +1273,12 @@ export async function buildSnapshot(serviceAccountJson: string) {
     data: { accounts, payouts, orders, profitability, affiliates, affiliatePnl, customers, marketing,
       withdrawable: { accounts: withdrawableAccounts, run: withdrawableRun }, riskFindings, rebuy },
   };
+  competitionAccountsBySnapshot.set(snapshot, accountRows.map((row) => ({
+    id: text(row.account_id), login: text(row.account_login), plan: text(row.plan),
+    platform: platform(row), status: accountStatus(row), customerName: text(row.customer_name),
+    customerId: text(row.customer_id), country: text(row.country, "Unknown"),
+    openedAt: date(row.created_at), breachedAt: text(row.breached_at), observedAt: text(row.snapshot_at),
+  })));
   snapshotTrafficRules.set(snapshot, trafficTypeFor);
   return snapshot;
 }

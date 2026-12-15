@@ -5,8 +5,11 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { brotliCompressSync, constants as zlibConstants, createGzip, gzipSync } from "node:zlib";
-import { affiliateSnapshotDiagnostics, attachCreatorPartners, buildSnapshot, snapshotView } from "./lib/bi-snapshot.ts";
+import { affiliateSnapshotDiagnostics, attachCreatorPartners, buildSnapshot, competitionAccounts, snapshotView } from "./lib/bi-snapshot.ts";
 import { CreatorInputError, creatorFields, openCreatorRegistry, type CreatorPartner } from "./lib/creator-partners.ts";
+
+import { AccessError, actions, modules, openBIControl } from "./lib/bi-access.ts";
+import { competitionProduct, competitionReport, competitionRules } from "./lib/competition-accounts.ts";
 
 const port = Number(process.env.PORT || 3000);
 const serviceAccountJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
@@ -35,6 +38,48 @@ const creatorDbPath = process.env.BI_CREATOR_PARTNERS_DB_PATH ||
 let creatorRegistry: ReturnType<typeof openCreatorRegistry> | undefined;
 let lastCreatorPartners: CreatorPartner[] = [];
 let warehouseSnapshot: Awaited<ReturnType<typeof buildSnapshot>> | undefined;
+
+const controlDbPath = process.env.BI_CONTROL_DB_PATH ||
+  (process.env.RAILWAY_VOLUME_MOUNT_PATH ? join(process.env.RAILWAY_VOLUME_MOUNT_PATH, "bi-control.sqlite") : "");
+let control: ReturnType<typeof openBIControl> | undefined;
+const getControl = () => controlDbPath ? control ??= openBIControl(controlDbPath, accessEmail, allowedGoogleEmails) : undefined;
+function loginToken(email: string) {
+  return controlDbPath ? getControl()!.login(email) : googleEmailAllowed(email) ? sessionValue : null;
+}
+
+function jsonResponse(response: ServerResponse, status: number, data: unknown) {
+  send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
+}
+function workspaceError(response: ServerResponse, error: unknown) {
+  if (error instanceof AccessError) jsonResponse(response, error.status, { error: error.message });
+  else {
+    console.error("BI operation failed", error instanceof Error ? error.message : "Unknown error");
+    jsonResponse(response, 503, { error: "BI workspace is temporarily unavailable." });
+  }
+}
+async function readWorkspaceMutation(request: IncomingMessage, url: URL): Promise<Record<string, unknown>> {
+  const origin = appBaseUrl ? new URL(appBaseUrl).origin : "https://" + url.host;
+  if (request.headers.origin !== origin || !request.headers["content-type"]?.startsWith("application/json")) {
+    throw new AccessError(403, "Same-origin JSON is required.");
+  }
+  try {
+    const input: unknown = JSON.parse(await readBody(request));
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
+    return input as Record<string, unknown>;
+  } catch { throw new AccessError(400, "Invalid request."); }
+}
+let cachedCompetition: { snapshot: NonNullable<typeof warehouseSnapshot>; data: ReturnType<typeof competitionReport> } | undefined;
+async function getCompetition() {
+  await currentSnapshot();
+  if (!warehouseSnapshot) throw new AccessError(503, "The warehouse snapshot is loading.");
+  if (cachedCompetition?.snapshot !== warehouseSnapshot) {
+    const snapshot = warehouseSnapshot;
+    const data = competitionReport(competitionAccounts(snapshot), snapshot.data.riskFindings, null);
+    cachedCompetition = { snapshot, data };
+  }
+  return { ...cachedCompetition.data, asOf: cachedCompetition.snapshot.asOf, mode: "LIVE DATA" };
+}
+
 const snapshotStaleMs = 7 * 24 * 60 * 60_000;
 const kyivClock = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/Kyiv",
@@ -395,6 +440,61 @@ async function sendTelegramFeedback(input: Record<string, unknown>) {
   return reportId;
 }
 
+
+function scopedWorkspaceSnapshot(cache: NonNullable<typeof snapshotCache>, grants: { m: number[]; a: boolean[] }, view: string | null) {
+  const partitionAccess: Record<string, boolean> = {
+    accounts: !!grants.m[2], payouts: !!grants.m[4], orders: !!(grants.m[1] && grants.a[10]),
+    profitability: !!(grants.m[1] && grants.a[10]), affiliates: !!grants.m[5],
+    affiliatePnl: !!(grants.m[5] && grants.a[13] && grants.a[10]),
+    riskFindings: !!(grants.m[10] && grants.m[2] && grants.a[7] && grants.a[6]),
+    "owner-channels": false, marketing: false, customers: false, rebuy: false, withdrawable: false,
+  };
+  if (view && !["core", "meta"].includes(view) && (!Object.hasOwn(partitionAccess, view) || !partitionAccess[view])) {
+    throw new AccessError(403, "This data view is outside your permitted BI scope.");
+  }
+  const raw = cache.value as Awaited<ReturnType<typeof buildSnapshot>>;
+  const data = raw.data;
+  const project = (entry: object, fields: string[]) =>
+    Object.fromEntries(fields.filter((field) => Object.hasOwn(entry, field)).map((field) => [field, (entry as Record<string, unknown>)[field]]));
+  const accounts = grants.m[2] ? data.accounts.map((row) => project(row, [
+    "id", "login", "plan", "planCategory", "programme", "programmeFamily", "platform", "accountSize", "status", "stage",
+    "openedAt", "breachedAt", "channel", "accountCurrency", ...(grants.a[6] ? ["customerName", "customerId", "country"] : []),
+    ...(grants.a[7] ? ["balance", "equity", "realizedPnl", "openPnl", "growthPercentage", "drawdownEquity", "dailyHeadroom", "maxHeadroom"] : []),
+  ])) : [];
+  const orders = grants.m[1] && grants.a[10] ? data.orders.map((row) => project(row, [
+    "id", "date", "createdAt", "programme", "accountSize", "currency", "netSales", "channel", "revenueEligible", "status",
+  ])) : [];
+  const payouts = grants.m[4] ? data.payouts.map((row) => project(row, [
+    "id", "payoutId", "date", "requestedAt", "approvedAt", "status", "programme", "accountSize", "amount", "shareAmount",
+    "paidAmount", "netAmount", "currency", "channel", "country", ...(grants.a[6] && grants.m[2] ? ["customerName", "customerId", "accountId"] : []),
+  ])) : [];
+  const safe = { schemaVersion: raw.schemaVersion, mode: raw.mode, asOf: raw.asOf, currency: raw.currency,
+    quality: {
+      profitabilityReady: !!(grants.m[1] && grants.a[10] && raw.quality.profitabilityReady),
+      affiliatesReady: !!grants.m[5], affiliatePnlReady: !!(grants.m[5] && grants.a[13] && grants.a[10]),
+      customersReady: false, journeyReady: false, riskFindingsReady: !!(grants.m[10] && grants.m[2] && grants.a[7] && grants.a[6]),
+      revenueReady: !!(grants.m[1] && grants.a[10] && raw.quality.revenueReady), checkoutOrdersReady: false, checkoutCouponsReady: false,
+      marketingReady: false, ownerChannelsReady: false, withdrawableReady: false, rebuyReady: false,
+    },
+    data: {
+      accounts, payouts, orders, customers: [], rebuy: [], withdrawable: null, marketing: null,
+      riskFindings: grants.m[10] && grants.m[2] && grants.a[7] && grants.a[6] ? data.riskFindings : [],
+      profitability: grants.m[1] && grants.a[10] ? data.profitability.map((row) => project(row, [
+        "date", "programme", "accountSize", "netSales", "grossSales", "profit", "profitBeforeOverheads", "channel",
+      ])) : [],
+      affiliates: grants.m[5] ? data.affiliates.map((row) => project(row, [
+        "id", "name", "date", "status", "trafficType", "orders", "newCustomers", "repeatCustomers",
+        ...(grants.a[10] ? ["netSales", "profit"] : []), ...(grants.a[13] ? ["commission", "commissionEarned"] : []),
+      ])) : [],
+      affiliatePnl: grants.m[5] && grants.a[13] && grants.a[10] ? data.affiliatePnl.map((row) => project(row, [
+        "date", "reportingDate", "affiliateId", "affiliateName", "amount", "recognizedAmount", "componentType", "allocationBucket", "amountKnown",
+      ])) : [],
+    },
+  };
+  if (view === "meta") return { ...safe, data: undefined, revision: cache.etag };
+  return snapshotView(safe, view);
+}
+
 function staticPath(pathname: string) {
   const requested = pathname === "/" ? "index.html" : pathname.replace(/^\/dashboard\/?/, "").replace(/^\//, "");
   const safe = normalize(requested).replace(/^(\.\.(\/|\\|$))+/, "");
@@ -459,7 +559,8 @@ const server = createServer(async (request, response) => {
     try {
       if (!expectedState || !safeEqual(expectedState, returnedState) || !code) throw new Error("Invalid Google OAuth callback.");
       const email = await googleIdentity(code);
-      if (!googleEmailAllowed(email)) {
+      const token = loginToken(email);
+      if (!token) {
         send(response, 403, loginPage("This work email is not on the access list."), "text/html; charset=utf-8");
         return;
       }
@@ -467,7 +568,7 @@ const server = createServer(async (request, response) => {
         ...securityHeaders(),
         location: "/",
         "set-cookie": [
-          `${cookieName}=${sessionValue}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
+          `${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=43200`,
           creatorAdminHeader(email),
           `${oauthStateCookie}=; Path=/auth/google; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
         ],
@@ -487,16 +588,21 @@ const server = createServer(async (request, response) => {
       send(response, 401, loginPage("Incorrect email or password."), "text/html; charset=utf-8");
       return;
     }
+    const token = loginToken(email);
+    if (!token) { send(response, 403, loginPage("This account is suspended."), "text/html; charset=utf-8"); return; }
     response.writeHead(303, {
       ...securityHeaders(),
       location: "/",
-      "set-cookie": [`${cookieName}=${sessionValue}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`, creatorAdminHeader(email)],
+      "set-cookie": [`${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`, creatorAdminHeader(email)],
     });
     response.end();
     return;
   }
 
-  if (!authenticated(request)) {
+  let principal: ReturnType<NonNullable<ReturnType<typeof getControl>>["current"]> | undefined;
+  try { if (controlDbPath) principal = getControl()!.current(cookies(request)[cookieName] || ""); }
+  catch (error) { workspaceError(response, error); return; }
+  if (controlDbPath ? !principal : !authenticated(request)) {
     if (url.pathname.startsWith("/api/")) {
       send(response, 401, JSON.stringify({ error: "Authentication required." }), "application/json; charset=utf-8");
     } else {
@@ -506,9 +612,98 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+
+  if (url.pathname === "/api/bi/access") {
+    send(response, 200, JSON.stringify(principal ? { modules, actions, ...principal.permissions } : {
+      modules, actions, m: modules.map((_, index) => [3, 11, 12].includes(index) ? 0 : 3), a: actions.map(() => true),
+    }), "application/json; charset=utf-8");
+    return;
+  }
+
+  if (["/user-management.html", "/dashboard/user-management.html", "/api/bi/users"].includes(url.pathname)) {
+    if (!principal || principal.user.role !== "Administrator") {
+      send(response, 403, "Administrator access required.");
+      return;
+    }
+    if (url.pathname === "/api/bi/users") {
+      try {
+        if (request.method === "GET") jsonResponse(response, 200, getControl()!.read());
+        else if (request.method === "POST") jsonResponse(response, 200, getControl()!.mutate(principal.user, await readWorkspaceMutation(request, url)));
+        else jsonResponse(response, 405, { error: "Unsupported method." });
+      } catch (error) { workspaceError(response, error); }
+      return;
+    }
+  }
+
+  const competitionRoute = url.pathname.startsWith("/api/bi/competition");
+  if (competitionRoute || ["/competition-accounts.html", "/dashboard/competition-accounts.html"].includes(url.pathname)) {
+    if (!principal?.permissions.m[3]) {
+      send(response, 403, "Competition Accounts access required.");
+      return;
+    }
+    if (competitionRoute) {
+      const store = getControl()!;
+      try {
+        const data = await getCompetition();
+        const records = store.competitionState();
+        const restricted = new Set(["asset-risk", "short-trade", "hedge", "expert"]);
+        const flags = data.flags.filter((row) => records.modes[row.key] !== "disabled" &&
+          (principal.permissions.a[15] || !restricted.has(row.key)));
+        const names = principal.permissions.a[14];
+        const visibleFlags = flags.map((row) => !names && row.key === "identity" ? { ...row, evidence: "Similar registration name. Personal data access required for evidence." } : row);
+        if (url.pathname === "/api/bi/competition/export" && request.method === "GET") {
+          if (!principal.permissions.a[5]) throw new AccessError(403, "Competition export permission required.");
+          const status = url.searchParams.get("status"), country = url.searchParams.get("country");
+          const scope = new Set(data.rows.filter((row) => (!status || row.Status === status) && (!country || row.Country === country)).map((row) => row.key));
+          const csv = (value: unknown) => '"' + String(value ?? "").replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""') + '"';
+          const rows = [["Account", "Rule", "Action", "Evidence"], ...visibleFlags.filter((row) => scope.has(row.account))
+            .map((row) => [data.rows.find((account) => account.key === row.account)?.Account, row.rule, row.action, row.evidence])];
+          store.competitionChange(principal.user, "export", competitionProduct, String(rows.length - 1), "Exported competition review queue");
+          response.writeHead(200, { ...securityHeaders(), "cache-control": "no-store", "content-type": "text/csv; charset=utf-8",
+            "content-disposition": 'attachment; filename="competition-review-queue.csv"' });
+          response.end(rows.map((row) => row.map(csv).join(",")).join("\r\n"));
+        } else if (url.pathname === "/api/bi/competition" && request.method === "GET") {
+          jsonResponse(response, 200, {
+            ...data, flags: visibleFlags, product: competitionProduct, rules: competitionRules,
+            rows: data.rows.map((row) => ({ ...row, Name: names ? row.Name : "" })),
+            profitCents: principal.permissions.a[15] ? data.profitCents : {},
+            modes: records.modes,
+            reviews: Object.fromEntries(Object.entries(records.reviews).filter(([id]) => visibleFlags.some((finding) => finding.id === id))
+              .map(([id, value]) => [id, { outcome: value.after.value, at: value.at }])),
+            audit: principal.permissions.m[3] >= 2 ? records.audit.map((entry) => ({
+              at: entry.at, actor: entry.actor, action: entry.action, subject: entry.subject, outcome: entry.after.value,
+            })) : [],
+            canReview: principal.permissions.a[0], canConfigure: principal.permissions.a[4], canExport: principal.permissions.a[5],
+            tradingEvidence: principal.permissions.a[15], enforcementAvailable: false,
+          });
+        } else if (url.pathname === "/api/bi/competition" && request.method === "POST") {
+          const input = await readWorkspaceMutation(request, url);
+          const reason = typeof input.reason === "string" ? input.reason.trim().slice(0, 500) : "";
+          if (!reason) throw new AccessError(400, "A reason is required.");
+          if (input.action === "review") {
+            if (!principal.permissions.a[0]) throw new AccessError(403, "Competition review permission required.");
+            const finding = flags.find((row) => row.id === input.id);
+            if (!finding || !["confirmed", "dismissed", "needs-review"].includes(String(input.value))) throw new AccessError(400, "Invalid finding or review outcome.");
+            store.competitionChange(principal.user, "review", finding.id, String(input.value), reason, finding);
+          } else if (input.action === "mode") {
+            if (!principal.permissions.a[4]) throw new AccessError(403, "Competition automation permission required.");
+            const rule = competitionRules.find((item) => item.key === input.id);
+            if (!rule || !["disabled", "monitoring", "manual"].includes(String(input.value))) throw new AccessError(400, "Live enforcement is unavailable in this release.");
+            if (rule.key === "identity" && input.value === "manual") throw new AccessError(400, "Duplicate names are review-only.");
+            store.competitionChange(principal.user, "mode", rule.key, String(input.value), reason);
+          } else throw new AccessError(400, "Unknown competition action.");
+          cachedCompetition = undefined;
+          jsonResponse(response, 200, { ok: true });
+        } else jsonResponse(response, 405, { error: "Unsupported competition route." });
+      } catch (error) { workspaceError(response, error); }
+      return;
+    }
+  }
+
+
   if (url.pathname === "/api/creator-partners") {
     const json = (status: number, data: unknown) => send(response, status, JSON.stringify(data), "application/json; charset=utf-8");
-    if (!creatorAdmin(request)) {
+    if (principal ? principal.user.role !== "Administrator" && !(principal.legacy && creatorAdminEmails.has(principal.user.email)) : !creatorAdmin(request)) {
       json(403, { error: "Sign in with an authorized BI administrator account to manage Creator Partners." });
       return;
     }
@@ -609,6 +804,11 @@ const server = createServer(async (request, response) => {
   }
 
   if (url.pathname === "/api/bi/snapshot" && request.method === "GET") {
+    if (principal && principal.user.role !== "Administrator" && !principal.legacy) {
+      try { jsonResponse(response, 200, scopedWorkspaceSnapshot(await currentSnapshot(), principal.permissions, url.searchParams.get("view"))); }
+      catch (error) { workspaceError(response, error); }
+      return;
+    }
     try {
       const cache = await currentSnapshot();
       if (url.searchParams.get("view") === "meta") {

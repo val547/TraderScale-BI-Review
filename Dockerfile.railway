@@ -4,6 +4,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 COPY railway-server.ts ./railway-server.ts
+COPY lib/bi-access.ts ./lib/bi-access.ts
+COPY lib/competition-accounts.ts ./lib/competition-accounts.ts
 COPY lib/bi-snapshot.ts ./lib/bi-snapshot.ts
 COPY lib/creator-partners.ts ./lib/creator-partners.ts
 COPY public/dashboard ./public/dashboard
