@@ -525,7 +525,7 @@
           commission: commission, acquisitionCost: null, payoutCost: payoutCost, refunds: total(rows, 'refund'),
           orders: new Set(revenue.map(function (row) { return String(row.storeId) + ':' + String(row.orderId); })).size,
           cac: null, ltv: null, margin: contribution !== null && netSales ? contribution / netSales * 100 : null,
-          commissionComplete: complete, partialCoverage: !complete, trafficType: observedType, trafficTypeLabel: typeLabels[observedType]
+          commissionComplete: complete, partialCoverage: !complete, trafficType: observedType, trafficTypes: [...observedTypes], trafficTypeLabel: typeLabels[observedType]
         });
         }).filter(function (affiliate) { return affiliate.orders > 0; }).sort(function (a, b) { return b.netSales - a.netSales; });
       });

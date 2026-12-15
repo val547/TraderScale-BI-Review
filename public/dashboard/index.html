@@ -3176,7 +3176,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       seen.add(id);return true;
     });
   }
-  const trafficLabels = {'fast-track':'Fast Track', traditional:'Prop firm affiliates'};
+  const trafficLabels = {'fast-track':'Fast Track', traditional:'Organic'};
   function trafficType(order, data) {
     return order.affiliateTrafficType || (data.affiliates.find(a => a.id === order.affiliateId) || {}).trafficType || 'traditional';
   }
@@ -3209,8 +3209,9 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const liveRowsFor=traffic=>ctx.data.getAffiliates(scopedFilters,undefined,traffic).map(affiliate=>{
         const rawOrders=affiliateOrders.filter(order=>order.affiliateId===affiliate.id&&(!traffic||trafficType(order,ctx.data)===traffic));
         const repeatOrders=Math.max(0,affiliate.orders-affiliate.newCustomers);
+        const trafficTypeLabel=Object.keys(trafficLabels).filter(type=>(affiliate.trafficTypes||[affiliate.trafficType]).includes(type)).map(type=>trafficLabels[type]).join(' · ')||'Traffic type unavailable';
         return {...affiliate,id:affiliate.id,name:affiliate.name,partnerId:affiliate.id,partnerName:affiliate.name,kind:'partner',initials:affiliate.initials,
-          country:'Unknown',secondary:affiliate.trafficTypeLabel,grossSales:affiliate.netSales,discounts:0,
+          country:'Unknown',trafficTypeLabel,secondary:trafficTypeLabel,grossSales:affiliate.netSales,discounts:0,
           refunds:affiliate.refunds||0,chargebacks:0,commissions:affiliate.commission,rewardCost:affiliate.payoutCost,acquisition:0,retainers:0,
           paidAcquisition:0,processing:0,platform:0,profit:affiliate.contribution,margin:affiliate.margin,customers:affiliate.customers||0,
           repeatCustomers:affiliate.existingCustomers||0,newOrders:affiliate.newCustomers||0,repeatOrders,repeatShare:affiliate.orders?repeatOrders/affiliate.orders*100:0,
@@ -3230,7 +3231,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
         commissionMissingOrders:rows.reduce((n,row)=>n+row.commissionMissingOrders,0),partialCoverage:rows.some(row=>row.partialCoverage),rawOrders:rows.flatMap(row=>row.rawOrders)});
       const liveRows=liveRowsFor(), fastRows=liveRowsFor('fast-track'), traditionalRows=liveRowsFor('traditional');
       const typeRows=[{...combine(fastRows),id:'fast-track',name:'Fast Track',kind:'traffic',trafficType:'fast-track',trafficTypeLabel:'Fast Track',partners:fastRows.length},
-        {...combine(traditionalRows),id:'traditional',name:'Prop firm affiliates',kind:'traffic',trafficType:'traditional',trafficTypeLabel:'Prop firm affiliates',partners:traditionalRows.length}];
+        {...combine(traditionalRows),id:'traditional',name:'Organic',kind:'traffic',trafficType:'traditional',trafficTypeLabel:'Organic',partners:traditionalRows.length}];
       const scoped=type==='fast-track'?fastRows:type==='traditional'?traditionalRows:type==='offers'?[]:liveRows;
       const rows=mode==='overview'?typeRows:mode==='partners'?sortAffiliateRows(scoped,l.econAffSort,affiliateSortDirection(l)):[];
       const totals=combine(scoped);
@@ -3375,7 +3376,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   }
   function affiliateNavigation(ctx,report) {
     const u=helpers(ctx);
-    return '<div class="econ-topline"><div class="econ-tabs segmented" aria-label="Affiliate traffic type">'+[['overview','Overview'],['fast-track','Fast Track'],['traditional','Prop firm affiliates']].map(([v,n])=>'<button data-action="econ-aff-type" data-value="'+v+'" class="'+(report.type===v?'active':'')+'">'+n+'</button>').join('')+'</div><button class="btn btn-secondary btn-small '+(report.type==='offers'?'econ-offers-active':'')+'" data-action="econ-aff-type" data-value="offers">All offers '+u.icon('arrow',14)+'</button></div>';
+    return '<div class="econ-topline"><div class="econ-tabs segmented" aria-label="Affiliate traffic type">'+[['overview','All'],['fast-track','Fast Track'],['traditional','Organic']].map(([v,n])=>'<button data-action="econ-aff-type" data-value="'+v+'" class="'+(report.type===v?'active':'')+'">'+n+'</button>').join('')+'</div><button class="btn btn-secondary btn-small '+(report.type==='offers'?'econ-offers-active':'')+'" data-action="econ-aff-type" data-value="offers">All offers '+u.icon('arrow',14)+'</button></div>';
   }
   function affiliateTable(ctx, report) {
     const l=defaults(ctx.local), u=helpers(ctx), costs=l.econAffDisplay==='costs';
@@ -7691,7 +7692,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
   const date=n=>new Date(n).toISOString().slice(0,10);
   const plus=(d,n)=>date(stamp(d)+n*DAY);
   const short=d=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(stamp(d)));
-  const typeLabels={'fast-track':'Fast Track',traditional:'Prop firm affiliates'};
+  const typeLabels={'fast-track':'Fast Track',traditional:'Organic'};
   const dimensions=[{key:'partner',label:'Partners'},{key:'country',label:'Countries'},{key:'partnerCountry',label:'Partner × country'}];
   const defaultThresholds={minOrders:10,minMargin:20,growthPct:10,dropPct:10};
   const CHART_PAGE_SIZE=10;
@@ -7891,7 +7892,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       const rowTypes=new Set(typeRows.map(typeFor).filter(type=>Boolean(typeLabels[type])));
       const commonType=settings.trafficType!=='all'?settings.trafficType:rowTypes.size===1?rowTypes.values().next().value:rowTypes.size>1?'all':a?.trafficType||(data.demo===false?'unrecorded':'traditional');
       const row={id:groupId(kind,affiliateId,country),kind,affiliateId:affiliateId||'',country:country||'',name:kind==='country'?country:kind==='partnerCountry'?a.name+' · '+country:a.name,
-        partnerName:a?a.name:'',trafficType:commonType,trafficLabel:commonType==='all'?'Multiple traffic types':typeLabels[commonType]||'Traffic type unavailable',
+        partnerName:a?a.name:'',trafficType:commonType,trafficLabel:commonType==='all'?'Fast Track · Organic':typeLabels[commonType]||'Traffic type unavailable',
         current:c,previous:p,comparable:windows.comparable,salesChange,profitChange:windows.comparable&&c.profit!==null&&p.profit!==null?round(c.profit-p.profit):null,commissionChange:commissionChange(c,p),
         growing:windows.comparable&&c.orders>=defaultThresholds.minOrders&&p.orders>=defaultThresholds.minOrders&&salesChange>=defaultThresholds.growthPct,
         declining:windows.comparable&&p.orders>=defaultThresholds.minOrders&&salesChange!==null&&salesChange<=-defaultThresholds.dropPct,
@@ -7917,7 +7918,7 @@ if (location.protocol === 'file:') document.documentElement.classList.remove('pr
       thresholds:defaultThresholds,snapshot:data.asOf};
   }
 
-  function controls(ctx,r){const u=ctx.ui,s=r.settings,global=r.windows.period==='global';return '<div class="afg-intro"><div><h2>Who earns the next traffic budget?</h2><p>Compare partner P&L, recent momentum and the countries behind the result.</p></div><div class="afg-window" role="group" aria-label="Affiliate comparison period">'+(global?'<span class="active">Global reporting period</span>':[['7d','Last 7 days'],['mtd','Month to date']].map(([key,label])=>'<button class="'+(r.windows.period===key?'active':'')+'" data-action="affgrowth-period" data-value="'+key+'" aria-pressed="'+(r.windows.period===key)+'">'+label+'</button>').join(''))+'</div></div><div class="afg-scope"><div class="afg-type-tabs" role="group" aria-label="Affiliate traffic type">'+[['all','All affiliates'],['fast-track','Fast Track'],['traditional','Prop firm affiliates']].map(([key,label])=>'<button class="'+(s.trafficType===key?'active':'')+'" data-action="affgrowth-type" data-value="'+key+'" aria-pressed="'+(s.trafficType===key)+'">'+label+'</button>').join('')+'</div><span>'+u.escape(r.windows.currentLabel)+' '+(r.windows.comparable?'vs '+u.escape(r.windows.priorLabel):'· comparison unavailable')+' · USD</span></div>'+(r.windows.comparable?'':'<div class="afg-history-note">'+u.icon('info',15)+'<span>'+u.escape(r.windows.reason)+' History begins '+u.escape(short(r.windows.first))+'.'+(r.windows.latestAffiliate?' Latest live affiliate order: '+u.escape(short(r.windows.latestAffiliate))+'.':'')+'</span></div>');}
+  function controls(ctx,r){const u=ctx.ui,s=r.settings,global=r.windows.period==='global';return '<div class="afg-intro"><div><h2>Who earns the next traffic budget?</h2><p>Compare partner P&L, recent momentum and the countries behind the result.</p></div><div class="afg-window" role="group" aria-label="Affiliate comparison period">'+(global?'<span class="active">Global reporting period</span>':[['7d','Last 7 days'],['mtd','Month to date']].map(([key,label])=>'<button class="'+(r.windows.period===key?'active':'')+'" data-action="affgrowth-period" data-value="'+key+'" aria-pressed="'+(r.windows.period===key)+'">'+label+'</button>').join(''))+'</div></div><div class="afg-scope"><div class="afg-type-tabs" role="group" aria-label="Affiliate traffic type">'+[['all','All'],['fast-track',typeLabels['fast-track']],['traditional',typeLabels.traditional]].map(([key,label])=>'<button class="'+(s.trafficType===key?'active':'')+'" data-action="affgrowth-type" data-value="'+key+'" aria-pressed="'+(s.trafficType===key)+'">'+label+'</button>').join('')+'</div><span>'+u.escape(r.windows.currentLabel)+' '+(r.windows.comparable?'vs '+u.escape(r.windows.priorLabel):'· comparison unavailable')+' · USD</span></div>'+(r.windows.comparable?'':'<div class="afg-history-note">'+u.icon('info',15)+'<span>'+u.escape(r.windows.reason)+' History begins '+u.escape(short(r.windows.first))+'.'+(r.windows.latestAffiliate?' Latest live affiliate order: '+u.escape(short(r.windows.latestAffiliate))+'.':'')+'</span></div>');}
   function kpis(ctx,r){
     const u=ctx.ui,comparisonReady=r.windows.comparable&&r.totals.profit!==null;
     const cards=comparisonReady?[
