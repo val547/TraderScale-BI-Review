@@ -77,3 +77,6 @@
   .workspace-standalone .rules {grid-template-columns:minmax(0,1fr)}
   .workspace-standalone .toolbar input {min-width:0;max-width:100%}
 }
+
+.workspace-standalone .renew-invitation{display:flex;align-items:center;gap:8px;margin:12px 0}
+.workspace-standalone article .renew-invitation input[type="checkbox"]{min-height:0;width:16px;height:16px;margin:0;padding:0;accent-color:var(--orange)}

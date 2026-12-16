@@ -36,7 +36,7 @@
       <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" required value="${escape(draft.email)}" ${draft.id ? "readonly" : ""}></div>
       <div class="field"><label for="role">Role</label><select id="role">${roleNames().map(role => option(role, role, draft.role)).join("")}</select></div>
       <div class="field"><label for="status">Status</label><select id="status">${option("Active", "true", String(draft.active))}${option("Suspended", "false", String(draft.active))}</select></div>
-      ${draft.pendingUntil ? '<label><input type="checkbox" name="renew"> Renew invitation</label>' : ""}
+      ${draft.pendingUntil ? '<label class="renew-invitation"><input type="checkbox" name="renew" ' + (draft.renewInvite ? 'checked' : '') + '> Renew invitation</label>' : ""}
       ${matrix(draft.overrides, true, draft.role === "Administrator")}${reason()}
       <div class="row"><button type="button" data-do="cancel">Cancel</button><button type="button" data-do="reset">Reset to role defaults</button><button class="primary">Save user</button></div>
       </form></section>`;
@@ -105,6 +105,7 @@
     const p = roleDraft?.permissions || draft?.overrides;
     if (target.id === "role") { draft.role = target.value; draft.overrides = absent(); render(); }
     else if (target.id === "status") draft.active = target.value === "true";
+    else if (draft && target.name === "renew") draft.renewInvite = target.checked;
     else if (m !== undefined && p) { p.m[Number(m)] = target.value === "" ? null : Number(target.value); render(); }
     else if (a !== undefined && p) p.a[Number(a)] = draft ? target.value === "" ? null : target.value === "true" : target.checked;
   });
