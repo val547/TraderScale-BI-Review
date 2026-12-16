@@ -145,6 +145,13 @@ export function openBIControl(path: string, adminEmail: string, existingEmails: 
         if (input.action === "revoke" && before) {
           db.prepare("DELETE FROM bi_sessions WHERE user_id=?").run(before.id);
           entry = append(actor, "Revoked sessions", before.email, reason);
+        } else if (input.action === "delete-user" && before) {
+          if (!state.users.some(user => user.id !== id && user.active && !user.pendingUntil && user.role === "Administrator")) {
+            fail("Keep at least one active administrator.");
+          }
+          state.users.splice(targetIndex, 1);
+          db.prepare("DELETE FROM bi_sessions WHERE user_id=?").run(before.id);
+          entry = append(actor, "Deleted user", before.email, reason, before);
         } else if (input.action === "save-user") {
           const email = clean(input.email).toLowerCase(), name = clean(input.name), role = clean(input.role);
           if (!name || !/^\S+@\S+\.\S+$/.test(email) || !Object.hasOwn(state.roles, role) || typeof input.active !== "boolean") fail("Enter a name, valid work email, role and status.");

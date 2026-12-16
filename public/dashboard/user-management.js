@@ -46,7 +46,7 @@
     return `<div class="metrics">${[["Users", state.users.length], ["Active", active.length], ["Admins", active.filter(user => user.role === "Administrator").length], ["Suspended", state.users.filter(user => !user.active).length]].map(([title, value]) => `<div class="metric">${title}<b>${value}</b></div>`).join("")}</div>
       ${userForm()}<section><div class="row"><h2>Platform users</h2><button class="primary" data-do="add">+ Add user</button></div>
       <div class="scroll"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.users.map(user => `<tr><td>${escape(user.name)}<br><small>${escape(user.email)}</small></td><td>${escape(user.role)}${user.overrides ? " · Custom" : ""}</td>
-        <td>${!user.active ? "Suspended" : user.pendingUntil ? (user.pendingUntil <= Date.now() ? "Invitation expired" : "Invited") : "Active"}</td><td><button data-edit="${user.id}">Edit</button> <button data-preview="${user.id}">Preview</button> <button data-revoke="${user.id}">Revoke sessions</button></td></tr>`).join("")}</tbody></table></div></section>`;
+        <td>${!user.active ? "Suspended" : user.pendingUntil ? (user.pendingUntil <= Date.now() ? "Invitation expired" : "Invited") : "Active"}</td><td><button data-edit="${user.id}">Edit</button> <button data-preview="${user.id}">Preview</button> <button data-revoke="${user.id}">Revoke sessions</button> <button data-delete="${user.id}">Delete</button></td></tr>`).join("")}</tbody></table></div></section>`;
   }
   function rolesView() {
     return `<section><div class="row"><h2>Roles</h2><button class="primary" data-do="newrole">+ Create role</button></div>
@@ -81,7 +81,7 @@
     try {
       state = await request(endpoint, { ...payload, version: state.version });
       draft = roleDraft = null;
-      notice = payload.action === "revoke" ? "Active sessions revoked." : payload.action === "save-user" && !payload.id ?
+      notice = payload.action === "delete-user" ? "User deleted." : payload.action === "revoke" ? "Active sessions revoked." : payload.action === "save-user" && !payload.id ?
         "User invited. Their first sign-in uses their verified work Google account." : "Changes saved.";
       render();
       return true;
@@ -128,9 +128,14 @@
     if (d.tab) { tab = d.tab; draft = roleDraft = null; notice = ""; }
     else if (d.edit) { editUser(d.edit); return; }
     else if (d.preview) preview = d.preview;
-    else if (d.revoke) {
+    else if (d.revoke || d.delete) {
       const dialogue = document.getElementById("revoke-dialog");
-      dialogue.dataset.user = d.revoke;
+      dialogue.dataset.user = d.revoke || d.delete;
+      dialogue.dataset.action = d.delete ? "delete-user" : "revoke";
+      const user = state.users.find(candidate => candidate.id === dialogue.dataset.user);
+      dialogue.querySelector("h2").textContent = d.delete ? "Permanently delete " + user.email + "?" : "Revoke active sessions";
+      dialogue.querySelector("button.primary").textContent = d.delete ? "Delete user" : "Revoke sessions";
+      dialogue.querySelector("[role=status]").textContent = "";
       dialogue.querySelector("form").reset();
       dialogue.showModal();
       return;
@@ -148,7 +153,7 @@
   revoke.querySelector("[data-cancel]").onclick = () => revoke.close();
   revoke.querySelector("form").addEventListener("submit", async event => {
     event.preventDefault();
-    const saved = await save({ action: "revoke", id: revoke.dataset.user, reason: new FormData(event.target).get("reason") });
+    const saved = await save({ action: revoke.dataset.action, id: revoke.dataset.user, reason: new FormData(event.target).get("reason") });
     if (saved) revoke.close();
     else revoke.querySelector("[role=status]").textContent = notice;
   });
