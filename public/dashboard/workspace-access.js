@@ -25,6 +25,7 @@
   null
 ];
   function renderSidebar(container, caps, current, preview = false) {
+    if (!container) return;
     const links = order => order.filter(index => caps.m[index] > 0).map(index => {
       const active = index === current;
       const href = preview ? "" : ` href="${paths[index]}"`;
