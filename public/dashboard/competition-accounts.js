@@ -1,5 +1,5 @@
 (() => {
-  const { request, escape, links } = window.BIWorkspaceAccess;
+  const { request, escape, renderSidebar } = window.BIWorkspaceAccess;
   const $ = (id) => document.getElementById(id);
   const url = "/api/bi/competition";
   let data, tab = "overview", segment = "", page = 1;
@@ -158,13 +158,7 @@
   });
   $("dialog").addEventListener("close", () => { $("dialog-status").textContent = ""; });
   request("/api/bi/access").then(caps => {
-    const anchor = document.querySelector("aside .navlabel");
-    document.querySelectorAll("aside > .nav").forEach(element => element.remove());
-    const primary = { ...caps, m: caps.m.map((level, index) => index < 8 ? level : 0) };
-    const secondary = { ...caps, m: caps.m.map((level, index) => index >= 8 ? level : 0) };
-    anchor.insertAdjacentHTML("afterend", `<nav class="live-nav">${links(primary, 3, "nav active")}</nav>`);
-    const bottom = document.querySelector("aside .bottom");
-    bottom.innerHTML = `<nav class="live-nav">${links(secondary, 3, "nav active")}</nav><div class="nav">●　Production workspace</div>`;
+    renderSidebar($("workspace-sidebar"), caps, 3);
     return load();
   }).catch(error => { $("coverage").textContent = error.message; $("mode").textContent = "UNAVAILABLE"; });
 })();

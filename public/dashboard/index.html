@@ -12172,6 +12172,9 @@ const dashboardRelease={
     ]}
   ]
 };
+if (new URLSearchParams(location.search).has("release-history")) {
+  window.addEventListener("load", openReleaseHistory, { once: true });
+}
 function openReleaseHistory(){
   const release=dashboardRelease;
   const body=release.history.map(entry=>'<section class="detail-section"><h3>'+esc(entry.title)+'</h3><ul>'+

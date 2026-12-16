@@ -1,7 +1,7 @@
 (() => {
-  const { request, escape, links } = window.BIWorkspaceAccess;
+  const { request, escape, renderSidebar } = window.BIWorkspaceAccess;
   const app = document.getElementById("app");
-  const nav = document.getElementById("nav");
+  const nav = document.getElementById("workspace-sidebar");
   const endpoint = "/api/bi/users";
   const levels = ["No access", "View only", "Manage", "Full access"];
   let caps, state, tab = "Users", draft, roleDraft, preview, notice = "";
@@ -57,10 +57,8 @@
   function render() {
     const user = state.users.find(user => user.id === preview);
     const p = user ? grants(user) : caps;
-    nav.innerHTML = links({ ...caps, m: p.m }, 12, "selected");
+    renderSidebar(nav, { ...caps, m: p.m }, 12, Boolean(user));
     if (user) {
-      // The simulated navigation describes effective access without impersonating the user.
-      nav.querySelectorAll("a").forEach(link => link.removeAttribute("href"));
       app.innerHTML = `<div class="note">Viewing as ${escape(user.name)} — simulated access only</div><button data-do="exit">Exit preview</button>
         <section><h2>Available modules</h2>${caps.modules.map((module, i) => p.m[i] ? `<div class="perm">${escape(module)}<span class="pill">${levels[p.m[i]]}</span></div>` : "").join("") || "No access"}</section>
         <section><h2>Available actions</h2>${caps.actions.map(([action], i) => `<div class="perm">${escape(action)}<span>${p.a[i] ? "Allowed" : "Denied"}</span></div>`).join("")}</section>`;
