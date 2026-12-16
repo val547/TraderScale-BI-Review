@@ -1,6 +1,6 @@
 /* Workspace section controls follow the dashboard palette and typography. */
 .workspace-standalone {
-  --ink:#19232e; --canvas:#f7f8fa; --line:#e5e9ee; --white:#fff; --radius:12px;
+  --orange:#f47735; --ink:#19232e; --canvas:#f7f8fa; --line:#e5e9ee; --white:#fff; --radius:12px;
   --shadow:0 2px 6px #1b263304;
   background:var(--canvas); color:var(--ink);
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Arial,sans-serif;
