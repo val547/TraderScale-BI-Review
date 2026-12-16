@@ -19,6 +19,7 @@
         const action = caps.actions.findIndex(([label, module]) => module === index && label.startsWith("Export "));
         if (action >= 0 && !caps.a[action]) element.hidden = true;
       });
+      if (document.querySelector(".sidebar a[aria-current=page]") && document.querySelector(".workspace-section-open")) return;
       if (!show(current())) {
         const fallback = [0, 1, 2, 3, 4, 5, 6, 7, 10, 8, 9, 12].find(index => caps.m[index] > 0);
         if (fallback !== undefined && paths[fallback]) location.replace(paths[fallback]);
@@ -33,6 +34,62 @@
     }
     if (caps.m[3] && competitionAnchor) competitionAnchor.insertAdjacentHTML("afterend", button(paths[3], caps.modules[3], "▣"));
     if (caps.m[12] && usersAnchor) usersAnchor.insertAdjacentHTML("afterend", button(paths[12], caps.modules[12], "♙"));
+
+    const host = document.querySelector(".main-shell");
+    const sections = { competition: 3, users: 12 };
+    const frames = new Map();
+    const sectionLinks = new Map();
+    function sectionUrl(section) {
+      const url = new URL(location.href);
+      if (section) url.searchParams.set("section", section);
+      else url.searchParams.delete("section");
+      return url;
+    }
+    function syncSection() {
+      const section = new URLSearchParams(location.search).get("section");
+      const active = sectionLinks.has(section);
+      host.classList.toggle("workspace-section-open", active);
+      if (active && !frames.has(section)) {
+        const frame = document.createElement("iframe");
+        frame.title = caps.modules[sections[section]];
+        frame.className = "workspace-section-frame";
+        frame.src = paths[sections[section]] + "?embedded=1";
+        host.append(frame);
+        frames.set(section, frame);
+      }
+      for (const [name, frame] of frames) frame.hidden = name !== section;
+      for (const [name, link] of sectionLinks) {
+        link.href = sectionUrl(name);
+        link.classList.toggle("active", name === section);
+        if (name === section) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      }
+      for (const item of document.querySelectorAll(".sidebar [data-page][aria-current]")) {
+        item.classList.toggle("active", !active);
+      }
+    }
+    for (const [section, id] of Object.entries(sections)) {
+      const link = document.querySelector('.sidebar a[href="' + paths[id] + '"]');
+      if (!link) continue;
+      sectionLinks.set(section, link);
+      link.addEventListener("click", event => {
+        if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (location.href !== link.href) history.pushState(null, "", link.href);
+        syncSection();
+        document.querySelector(".sidebar-close")?.click();
+      });
+    }
+    document.addEventListener("click", event => {
+      if (host.classList.contains("workspace-section-open") &&
+          event.target.closest(".sidebar [data-page], .sidebar .brand")) {
+        history.pushState(null, "", sectionUrl());
+        syncSection();
+      }
+    }, true);
+    window.addEventListener("popstate", syncSection);
+    window.addEventListener("hashchange", syncSection);
+    syncSection();
     enforce();
     window.addEventListener("hashchange", enforce);
     const content = document.getElementById("page-content");

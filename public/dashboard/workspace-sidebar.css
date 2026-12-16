@@ -43,3 +43,14 @@
   .sidebar .brand-subtitle{font-size:9px}
   .sidebar .nav-item{gap:10px;padding-inline:11px;min-height:38px}
 }
+
+.workspace-section-frame{display:block;width:100%;height:100dvh;border:0;background:#f4f6f8}
+.workspace-section-frame[hidden]{display:none}
+.workspace-section-open > .workspace,.workspace-section-open > .topbar{display:none}
+.workspace-embedded > .sidebar{display:none}
+.workspace-standalone.workspace-embedded > main{margin-left:0}
+@media(max-width:960px){
+.workspace-section-open > .topbar{display:flex;height:44px}
+.workspace-section-open > .topbar > :not(.mobile-menu-button){display:none}
+.workspace-section-open > .workspace-section-frame{height:calc(100dvh - 44px)}
+}
