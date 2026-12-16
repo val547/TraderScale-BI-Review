@@ -55,6 +55,15 @@
         const layout = page.createElement("style");
         layout.textContent = "body.workspace-embedded > main { margin-left: 0 }";
         page.head.append(layout);
+        const stylesheet = page.querySelector('link[href="/workspace-section.css"]');
+        if (stylesheet) {
+          const themeResponse = await fetch(stylesheet.getAttribute("href"), { credentials: "same-origin" }).catch(() => null);
+          if (themeResponse?.ok && !themeResponse.redirected) {
+          const theme = page.createElement("style");
+          theme.textContent = await themeResponse.text();
+          stylesheet.replaceWith(theme);
+          }
+        }
         frame.srcdoc = "<!doctype html>" + page.documentElement.outerHTML;
       } catch {
         frame.srcdoc = '<!doctype html><p>Unable to load this section. <a href="' + path + '" target="_top">Open the section directly</a>.</p>';
