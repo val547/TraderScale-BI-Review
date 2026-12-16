@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -839,6 +839,12 @@ const server = createServer(async (request, response) => {
   const file = staticPath(url.pathname);
   if (!file || !existsSync(file) || !statSync(file).isFile()) {
     send(response, 404, "Not found");
+    return;
+  }
+  if (["/competition-accounts.html", "/user-management.html", "/dashboard/competition-accounts.html", "/dashboard/user-management.html"].includes(url.pathname)) {
+    const theme = readFileSync(join(dashboardRoot, "workspace-section.css"), "utf8");
+    const page = readFileSync(file, "utf8").replace('<link rel="stylesheet" href="/workspace-section.css">', () => "<style>" + theme + "</style>");
+    send(response, 200, page, "text/html; charset=utf-8");
     return;
   }
   const extension = extname(file).toLowerCase();
