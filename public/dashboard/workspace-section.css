@@ -80,3 +80,29 @@
 
 .workspace-standalone .renew-invitation{display:flex;align-items:center;gap:8px;margin:12px 0}
 .workspace-standalone article .renew-invitation input[type="checkbox"]{min-height:0;width:16px;height:16px;margin:0;padding:0;accent-color:var(--orange)}
+
+.workspace-standalone .competition-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.workspace-standalone .live-date-filter{position:relative;z-index:15}
+.workspace-standalone .live-date-trigger{display:flex;align-items:center;gap:11px;min-width:250px;padding:10px 13px;text-align:left;box-shadow:0 1px 2px #23364b0a}
+.workspace-standalone .live-date-trigger>span:nth-child(2){display:flex;flex:1;flex-direction:column;gap:2px}
+.workspace-standalone .live-date-trigger small{font-size:8px;letter-spacing:1px;color:#9aa6b1}
+.workspace-standalone .live-date-trigger strong{font-size:12px;font-weight:600;color:#425466}
+.workspace-standalone .live-date-calendar{display:grid;place-items:center;width:29px;height:29px;border-radius:7px;background:#fff1e8;color:#e26f35;font-size:17px}
+.workspace-standalone .live-date-popover{position:absolute;top:58px;right:0;display:grid;grid-template-columns:180px minmax(0,1fr);width:min(650px,calc(100vw - 45px));border:1px solid #e0e5ea;border-radius:12px;background:#fff;box-shadow:0 18px 55px #24394f24}
+.workspace-standalone .live-date-popover[hidden]{display:none}
+.workspace-standalone .live-date-presets{padding:12px;border-right:1px solid #e8ecf0;max-height:400px;overflow:auto}
+.workspace-standalone .live-date-presets button{display:block;width:100%;text-align:left;border-color:transparent}
+.workspace-standalone .live-date-presets button:hover{background:#fff6f0;color:#d96831}
+.workspace-standalone .live-date-main{display:flex;flex-direction:column;padding:22px;min-width:0}
+.workspace-standalone .live-date-tabs,.workspace-standalone .live-date-summary{text-align:center;margin-bottom:18px}
+.workspace-standalone .live-date-tabs span{display:inline-block;padding:9px 20px;border-radius:8px;background:#f47735;color:#fff;font-size:12px;font-weight:650}
+.workspace-standalone .live-date-fields{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:12px;padding:16px;border:1px solid #e7ebef;border-radius:10px;background:#fafbfc}
+.workspace-standalone .live-date-fields label{display:grid;gap:8px;font-size:10px;text-transform:uppercase;color:#718091}
+.workspace-standalone .live-date-fields input{min-width:0;width:100%}
+.workspace-standalone .live-date-fields>span{padding-bottom:8px}
+.workspace-standalone .live-date-main footer{display:flex;justify-content:flex-end;gap:10px;margin-top:auto;padding-top:14px;border-top:1px solid #edf0f3}
+@media(max-width:700px){
+  .workspace-standalone .live-date-popover{position:fixed;top:70px;left:12px;right:12px;width:auto;grid-template-columns:1fr;max-height:78dvh;overflow:auto}
+  .workspace-standalone .live-date-presets{display:flex;gap:5px;border-right:0;border-bottom:1px solid #e8ecf0}
+  .workspace-standalone .live-date-presets button{width:auto;white-space:nowrap}
+}

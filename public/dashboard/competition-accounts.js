@@ -2,6 +2,7 @@
   const { request, escape, renderSidebar } = window.BIWorkspaceAccess;
   const $ = (id) => document.getElementById(id);
   const url = "/api/bi/competition";
+  let requestedPeriod = "";
   let data, tab = "overview", segment = "", page = 1;
   const pageSize = 30;
   const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -104,8 +105,20 @@
     $("dialog").showModal();
   }
 
+  const scopedUrl = () => url + (requestedPeriod ? "?" + requestedPeriod : "");
   async function load() {
-    data = await request(url);
+    data = await request(scopedUrl());
+    window.BICompetitionDates.render($("competition-period"), data, async query => {
+      const previous = requestedPeriod;
+      requestedPeriod = query;
+      try {
+        page = 1;
+        await load();
+      } catch (error) {
+        requestedPeriod = previous;
+        throw error;
+      }
+    });
     byAccount = new Map();
     for (const flag of data.flags) {
       if (!byAccount.has(flag.account)) byAccount.set(flag.account, []);
@@ -123,7 +136,9 @@
 
   $("dialog-close").addEventListener("click", () => $("dialog").close());
   $("export").addEventListener("click", () => {
-    const query = new URLSearchParams({ status: $("status").value, country: $("country").value });
+    const query = new URLSearchParams(requestedPeriod);
+    query.set("status", $("status").value);
+    query.set("country", $("country").value);
     const link = document.createElement("a");
     link.href = url + "/export?" + query;
     link.click();
@@ -153,7 +168,7 @@
     const form = event.target, review = form.dataset.review, account = data.flags.find(flag => flag.id === review)?.account;
     const values = Object.fromEntries(new FormData(form));
     try {
-      await request(url, { action: review ? "review" : "mode", id: review || form.dataset.modeForm, ...values });
+      await request(scopedUrl(), { action: review ? "review" : "mode", id: review || form.dataset.modeForm, ...values });
       await load();
       if (account) evidence(account); else $("dialog").close();
     } catch (error) { $("dialog-status").textContent = error.message; }

@@ -68,16 +68,42 @@ async function readWorkspaceMutation(request: IncomingMessage, url: URL): Promis
     return input as Record<string, unknown>;
   } catch { throw new AccessError(400, "Invalid request."); }
 }
-let cachedCompetition: { snapshot: NonNullable<typeof warehouseSnapshot>; data: ReturnType<typeof competitionReport> } | undefined;
-async function getCompetition() {
+let cachedCompetition: {
+  snapshot: NonNullable<typeof warehouseSnapshot>;
+  reports: Map<string, ReturnType<typeof competitionReport>>;
+  firstDate: string;
+} | undefined;
+
+async function getCompetition(query: URLSearchParams) {
   await currentSnapshot();
   if (!warehouseSnapshot) throw new AccessError(503, "The warehouse snapshot is loading.");
-  if (cachedCompetition?.snapshot !== warehouseSnapshot) {
-    const snapshot = warehouseSnapshot;
-    const data = competitionReport(competitionAccounts(snapshot), snapshot.data.riskFindings, null);
-    cachedCompetition = { snapshot, data };
+  const snapshot = warehouseSnapshot;
+  const accounts = competitionAccounts(snapshot);
+  if (cachedCompetition?.snapshot !== snapshot) {
+    const firstDate = accounts.reduce((first, row) => row.openedAt && row.openedAt < first ? row.openedAt : first, snapshot.asOf);
+    cachedCompetition = { snapshot, reports: new Map(), firstDate };
   }
-  return { ...cachedCompetition.data, asOf: cachedCompetition.snapshot.asOf, mode: "LIVE DATA" };
+  const all = query.get("period") === "all";
+  const start = all ? cachedCompetition.firstDate : (query.get("from") ?? snapshot.asOf.slice(0, 7) + "-01");
+  const end = all ? snapshot.asOf : (query.get("to") ?? snapshot.asOf);
+  const valid = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+  if (!valid(start) || !valid(end) || start > end || end > snapshot.asOf) {
+    throw new AccessError(400, "Select a valid reporting period.");
+  }
+  const key = all ? "all" : start + ":" + end;
+  const reports = cachedCompetition.reports;
+  let report = reports.get(key);
+  if (!report) {
+    report = competitionReport(accounts, snapshot.data.riskFindings, null, all ? undefined : { start, end });
+    if (reports.size >= 6) {
+      const oldest = reports.keys().next().value;
+      if (oldest !== undefined) reports.delete(oldest);
+    }
+    reports.set(key, report);
+  }
+  return { ...report, asOf: snapshot.asOf, mode: "LIVE DATA",
+    period: { start, end, all, firstDate: cachedCompetition.firstDate } };
 }
 
 const snapshotStaleMs = 7 * 24 * 60 * 60_000;
@@ -644,11 +670,12 @@ const server = createServer(async (request, response) => {
     if (competitionRoute) {
       const store = getControl()!;
       try {
-        const data = await getCompetition();
+        const data = await getCompetition(url.searchParams);
         const records = store.competitionState();
         const restricted = new Set(["asset-risk", "short-trade", "hedge", "expert"]);
         const flags = data.flags.filter((row) => records.modes[row.key] !== "disabled" &&
           (principal.permissions.a[15] || !restricted.has(row.key)));
+        const flagIds = new Set(flags.map(row => row.id));
         const names = principal.permissions.a[14];
         const visibleFlags = flags.map((row) => !names && row.key === "identity" ? { ...row, evidence: "Similar registration name. Personal data access required for evidence." } : row);
         if (url.pathname === "/api/bi/competition/export" && request.method === "GET") {
@@ -668,7 +695,7 @@ const server = createServer(async (request, response) => {
             rows: data.rows.map((row) => ({ ...row, Name: names ? row.Name : "" })),
             profitCents: principal.permissions.a[15] ? data.profitCents : {},
             modes: records.modes,
-            reviews: Object.fromEntries(Object.entries(records.reviews).filter(([id]) => visibleFlags.some((finding) => finding.id === id))
+            reviews: Object.fromEntries(Object.entries(records.reviews).filter(([id]) => flagIds.has(id))
               .map(([id, value]) => [id, { outcome: value.after.value, at: value.at }])),
             audit: principal.permissions.m[3] >= 2 ? records.audit.map((entry) => ({
               at: entry.at, actor: entry.actor, action: entry.action, subject: entry.subject, outcome: entry.after.value,

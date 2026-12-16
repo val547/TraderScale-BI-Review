@@ -47,4 +47,8 @@ assert.deepEqual(report.flags.filter(flag => flag.rule === "Blocked country").ma
 assert.equal(report.flags.filter(flag => flag.key === "short-trade").length, 1);
 assert.deepEqual(Object.values(report.profitCents), [2000]);
 assert.equal(competitionReport(rows, [], null).shortTradeCoverage, false);
+const scoped = competitionReport([{...rows[0], openedAt: "2026-12-01"}, {...rows[1], openedAt: "2026-11-30"}], [], null,
+  {start: "2026-12-01", end: "2026-12-16"});
+assert.deepEqual(scoped.rows.map(row => row.key), ["1"]);
+assert.deepEqual(scoped.flags.filter(flag => flag.key === "identity").map(flag => flag.account), ["1"]);
 console.log("Competition product isolation, score boundaries, permission overrides and session revocation passed.");
