@@ -45,6 +45,15 @@
       else url.searchParams.delete("section");
       return url;
     }
+    async function loadSection(frame, path) {
+      try {
+        const response = await fetch(path, { cache: "no-store", credentials: "same-origin" });
+        if (!response.ok || response.redirected) throw Error("Workspace access is unavailable.");
+        frame.srcdoc = await response.text();
+      } catch {
+        frame.srcdoc = '<!doctype html><p>Unable to load this section. <a href="' + path + '" target="_top">Open the section directly</a>.</p>';
+      }
+    }
     function syncSection() {
       const section = new URLSearchParams(location.search).get("section");
       const active = sectionLinks.has(section);
@@ -53,7 +62,7 @@
         const frame = document.createElement("iframe");
         frame.title = caps.modules[sections[section]];
         frame.className = "workspace-section-frame";
-        frame.src = paths[sections[section]] + "?embedded=1";
+        loadSection(frame, paths[sections[section]]);
         host.append(frame);
         frames.set(section, frame);
       }

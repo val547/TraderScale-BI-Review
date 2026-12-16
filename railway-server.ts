@@ -133,12 +133,12 @@ const mimeTypes: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
-function securityHeaders(workspaceFrame = false) {
+function securityHeaders() {
   return {
-    "content-security-policy": workspaceFrame ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'" : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
-    "x-frame-options": workspaceFrame ? "SAMEORIGIN" : "DENY",
+    "x-frame-options": "DENY",
   };
 }
 
@@ -844,10 +844,8 @@ const server = createServer(async (request, response) => {
   const extension = extname(file).toLowerCase();
   const compressible = new Set([".css", ".html", ".js", ".json", ".svg"]).has(extension);
   const useGzip = compressible && String(request.headers["accept-encoding"] || "").includes("gzip");
-  const workspaceFrame = url.searchParams.get("embedded") === "1" &&
-    ["/competition-accounts.html", "/user-management.html", "/dashboard/competition-accounts.html", "/dashboard/user-management.html"].includes(url.pathname);
   response.writeHead(200, {
-    ...securityHeaders(workspaceFrame),
+    ...securityHeaders(),
     "content-type": mimeTypes[extension] || "application/octet-stream",
     "cache-control": file.endsWith("index.html") || file.endsWith("production-connector.js")
       ? "no-store"
