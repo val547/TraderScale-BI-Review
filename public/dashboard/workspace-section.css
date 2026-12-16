@@ -1,0 +1,79 @@
+/* Workspace section controls follow the dashboard palette and typography. */
+.workspace-standalone {
+  --ink:#19232e; --canvas:#f7f8fa; --line:#e5e9ee; --white:#fff; --radius:12px;
+  --shadow:0 2px 6px #1b263304;
+  background:var(--canvas); color:var(--ink);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.workspace-standalone > main > header {
+  display:flex; align-items:center; height:65px; padding:0 30px;
+  background:#ffffffb8; border-color:var(--line); color:#647384; font-size:11px;
+}
+.workspace-standalone > main > article {
+  max-width:1900px; margin:auto; padding:27px 30px 24px;
+}
+.workspace-standalone h1 {font-size:30px;font-weight:720;letter-spacing:-.9px;line-height:1.2}
+.workspace-standalone h2 {font-size:16px;font-weight:650;letter-spacing:-.2px}
+.workspace-standalone .eyebrow,.workspace-standalone article > small:first-child {
+  display:block;font-size:9px;font-weight:650;letter-spacing:1.3px;color:#8a95a3;
+}
+.workspace-standalone p {color:#7d8897;font-size:12px;line-height:1.6}
+.workspace-standalone :is(article,dialog) :is(button,input,select,textarea) {
+  font-family:inherit;font-size:11px;line-height:1.4;font-weight:500;
+  min-height:34px;border:1px solid #e0e6ed;border-radius:7px;
+  background:#fff;color:#566575;padding:8px 11px;
+}
+.workspace-standalone :is(article,dialog) button:not(:disabled):hover {background:#f9fafb;border-color:#cbd5df}
+.workspace-standalone :is(article,dialog) button:disabled {opacity:.45;cursor:not-allowed}
+.workspace-standalone :is(article,dialog) :is(button,input,select,textarea):focus-visible {
+  outline:3px solid #f4773566;outline-offset:2px;
+}
+.workspace-standalone :is(article,dialog) button.primary {
+  background:var(--orange);border-color:var(--orange);color:white;
+}
+.workspace-standalone :is(article,dialog) button.primary:not(:disabled):hover {background:#ec6a28;border-color:#ec6a28}
+.workspace-standalone .rule button[data-r] {
+  background:none;border:0;padding:0;min-height:0;text-align:left;color:var(--ink);font-size:12px;font-weight:600;
+}
+.workspace-standalone .rule button[data-r]:hover {background:none;color:#d95517}
+.workspace-standalone .rule button[data-mode] {margin-top:8px}
+.workspace-standalone .tabs {display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid #e4e8ed;margin:0 0 20px}
+.workspace-standalone .tabs button {
+  position:relative;background:none;border:0;border-radius:0;
+  padding:11px 16px 13px;color:#8893a0;font-size:12px;font-weight:550;
+}
+.workspace-standalone .tabs button.active {color:#d96527}
+.workspace-standalone .tabs button.active::after {
+  content:"";position:absolute;bottom:-1px;inset-inline:15px;height:2px;background:#ef7b42;border-radius:2px;
+}
+.workspace-standalone :is(.panel,.metric,article > #app > section) {
+  min-width:0;border:1px solid var(--line);border-radius:var(--radius);background:#fff;box-shadow:var(--shadow);
+}
+.workspace-standalone .metric.active {border-color:#edaa7c;border-top:3px solid #edaa7c;background:#fffaf6}
+.workspace-standalone .metric :is(b,strong) {font-weight:720;letter-spacing:-.7px;font-variant-numeric:tabular-nums}
+.workspace-standalone .metric .link {color:#d95517}
+.workspace-standalone .rule {min-width:0;background:#f7f8fa;border-color:var(--line)}
+.workspace-standalone .rule small {color:#788493;overflow-wrap:anywhere}
+.workspace-standalone .rule button + small {margin-top:4px}
+.workspace-standalone :is(.tablewrap,.scroll) {max-width:100%;overflow:auto}
+.workspace-standalone table {font-size:11px}
+.workspace-standalone th {
+  padding:8px 13px 10px;border-bottom:1px solid #edf0f4;
+  font-size:10px;font-weight:500;color:#788493;background:#f8fafb;
+}
+.workspace-standalone td {padding:12px 13px;border-bottom:1px solid #f0f2f5;color:#536373;line-height:1.4}
+.workspace-standalone tbody tr:hover {background:#fafbfc}
+.workspace-standalone dialog {color:var(--ink);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 16px 48px #19232e26}
+.workspace-standalone dialog::backdrop {background:#17212a66}
+.workspace-standalone .cards {grid-template-columns:repeat(4,minmax(0,1fr))}
+.workspace-standalone .rules {grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:1000px) {
+  .workspace-standalone .cards,.workspace-standalone .rules {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:650px) {
+  .workspace-standalone > main > article {padding:22px 18px}
+  .workspace-standalone > main > header {padding:0 18px}
+  .workspace-standalone .rules {grid-template-columns:minmax(0,1fr)}
+  .workspace-standalone .toolbar input {min-width:0;max-width:100%}
+}
