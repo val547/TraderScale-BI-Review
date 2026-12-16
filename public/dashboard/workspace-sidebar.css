@@ -30,3 +30,16 @@
 .workspace-standalone > main{margin-left:230px}
 @media(max-width:1250px){.sidebar{width:208px}.workspace-standalone > main{margin-left:208px}.brand-name{font-size:16px}.nav-item{font-size:11px}}
 @media(max-width:700px){.sidebar{position:relative;width:100%;max-height:40vh}.workspace-standalone > main{margin-left:0}}
+
+/* Keep the standalone pages aligned with the dashboard's compact sidebar. */
+.sidebar{line-height:1.5;-webkit-font-smoothing:antialiased}
+.sidebar .brand,.sidebar .profile{flex-shrink:0}
+.sidebar .nav-spacer{min-height:22px}
+.sidebar .brand{margin-bottom:25px}
+.sidebar .nav-item{padding-top:10px;padding-bottom:10px}
+.sidebar .sidebar-version{padding-top:13px}
+@media(max-width:1250px){
+  .sidebar .brand{gap:8px;padding-inline:7px}
+  .sidebar .brand-subtitle{font-size:9px}
+  .sidebar .nav-item{gap:10px;padding-inline:11px;min-height:38px}
+}
