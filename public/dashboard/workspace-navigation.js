@@ -49,7 +49,13 @@
       try {
         const response = await fetch(path, { cache: "no-store", credentials: "same-origin" });
         if (!response.ok || response.redirected) throw Error("Workspace access is unavailable.");
-        frame.srcdoc = await response.text();
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        page.getElementById("workspace-sidebar")?.remove();
+        page.body.classList.add("workspace-embedded");
+        const layout = page.createElement("style");
+        layout.textContent = "body.workspace-embedded > main { margin-left: 0 }";
+        page.head.append(layout);
+        frame.srcdoc = "<!doctype html>" + page.documentElement.outerHTML;
       } catch {
         frame.srcdoc = '<!doctype html><p>Unable to load this section. <a href="' + path + '" target="_top">Open the section directly</a>.</p>';
       }
