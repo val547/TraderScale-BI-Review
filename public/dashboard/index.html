@@ -12578,7 +12578,9 @@ if(window.BIProductionConnector&&window.BIProductionConnector.state&&window.BIPr
       screenshot = '';
       status.textContent = '';
       if (dialog.open) dialog.close();
-      window.BIUI.toast('Feedback sent to Jane. Reference: ' + result.reportId);
+      const message = 'Feedback sent to Jane. Reference: ' + result.reportId;
+      if (window.BIUI?.toast) window.BIUI.toast(message);
+      else launcher.title = message;
     } catch (error) {
       status.textContent = error.message || 'Unable to send feedback. Please try again.';
     } finally {
@@ -12602,6 +12604,6 @@ if(window.BIProductionConnector&&window.BIProductionConnector.state&&window.BIPr
 .workspace-section-open > .topbar{display:flex;height:44px}
 .workspace-section-open > .topbar > :not(.mobile-menu-button){display:none}
 .workspace-section-open > .workspace-section-frame{height:calc(100dvh - 44px)}
-}</style><script src="/workspace-access.js"></script><script src="/workspace-navigation.js?v=embedded-layout"></script>
+}</style><script src="/workspace-access.js"></script><script src="/workspace-navigation.js?v=standalone-feedback"></script>
 </body>
 </html>

@@ -51,6 +51,7 @@
         if (!response.ok || response.redirected) throw Error("Workspace access is unavailable.");
         const page = new DOMParser().parseFromString(await response.text(), "text/html");
         page.getElementById("workspace-sidebar")?.remove();
+        page.querySelectorAll('[data-source^="portable-feedback."]').forEach(element => element.remove());
         page.body.classList.add("workspace-embedded");
         const layout = page.createElement("style");
         layout.textContent = "body.workspace-embedded > main { margin-left: 0 }";

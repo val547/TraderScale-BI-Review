@@ -114,6 +114,7 @@
     $("mode").textContent = data.mode;
     $("export").hidden = !data.canExport;
     setOptions($("competition"), [data.product]);
+    $("competition").disabled = false;
     setOptions($("status"), [...new Set(["ACTIVE", "BREACHED", ...data.rows.map(row => row.Status)])], "All statuses");
     setOptions($("country"), [...new Set(data.rows.map(row => row.Country).filter(Boolean))].sort(), "All countries");
     setOptions($("rulefilter"), [...new Set(["Exact name", "Similar name", "Blocked country", "Country unresolved", ...data.flags.map(flag => flag.rule)])], "All rules");
@@ -128,6 +129,7 @@
     link.click();
   });
   $("reset").addEventListener("click", () => {
+    if (!data) return;
     for (const id of ["status", "country", "rulefilter", "search"]) $(id).value = "";
     segment = ""; page = 1; render();
   });
@@ -157,8 +159,23 @@
     } catch (error) { $("dialog-status").textContent = error.message; }
   });
   $("dialog").addEventListener("close", () => { $("dialog-status").textContent = ""; });
-  request("/api/bi/access").then(caps => {
-    renderSidebar($("workspace-sidebar"), caps, 3);
-    return load();
-  }).catch(error => { $("coverage").textContent = error.message; $("mode").textContent = "UNAVAILABLE"; });
+  async function initialize() {
+    $("retry-competition").hidden = true;
+    $("coverage").textContent = "Loading competition accounts and rules…";
+    $("mode").textContent = "LOADING";
+    $("competition").replaceChildren(new Option("Loading competitions…"));
+    $("competition").disabled = true;
+    try {
+      const caps = await request("/api/bi/access");
+      renderSidebar($("workspace-sidebar"), caps, 3);
+      await load();
+    } catch (error) {
+      $("competition").replaceChildren(new Option("Competitions unavailable"));
+      $("coverage").textContent = "Could not load competition data. " + error.message;
+      $("mode").textContent = "UNAVAILABLE";
+      $("retry-competition").hidden = false;
+    }
+  }
+  $("retry-competition").addEventListener("click", initialize);
+  initialize();
 })();

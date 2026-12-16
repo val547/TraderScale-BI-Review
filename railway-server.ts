@@ -843,7 +843,14 @@ const server = createServer(async (request, response) => {
   }
   if (["/competition-accounts.html", "/user-management.html", "/dashboard/competition-accounts.html", "/dashboard/user-management.html"].includes(url.pathname)) {
     const theme = readFileSync(join(dashboardRoot, "workspace-section.css"), "utf8");
-    const page = readFileSync(file, "utf8").replace('<link rel="stylesheet" href="/workspace-section.css">', () => "<style>" + theme + "</style>");
+    let page = readFileSync(file, "utf8").replace('<link rel="stylesheet" href="/workspace-section.css">', () => "<style>" + theme + "</style>");
+    if (url.pathname.endsWith("/competition-accounts.html")) {
+      const dashboard = readFileSync(join(dashboardRoot, "index.html"), "utf8");
+      const feedbackStyle = dashboard.match(/<style data-source="portable-feedback\.css">[\s\S]*?<\/style>/)?.[0] || "";
+      const feedbackScript = dashboard.match(/<script data-source="portable-feedback\.js">[\s\S]*?<\/script>/)?.[0] || "";
+      page = page.replace("</head>", () => feedbackStyle + "</head>");
+      page = page.replace("</body>", () => feedbackScript + "</body>");
+    }
     send(response, 200, page, "text/html; charset=utf-8");
     return;
   }
