@@ -84,7 +84,9 @@ async function getCompetition(query: URLSearchParams) {
     cachedCompetition = { snapshot, reports: new Map(), firstDate };
   }
   const all = query.get("period") === "all";
-  const start = all ? cachedCompetition.firstDate : (query.get("from") ?? snapshot.asOf.slice(0, 7) + "-01");
+  const currentMonth = new Date(snapshot.asOf.slice(0, 7) + "-01T00:00:00Z");
+  currentMonth.setUTCMonth(currentMonth.getUTCMonth() - 2);
+  const start = all ? cachedCompetition.firstDate : (query.get("from") ?? currentMonth.toISOString().slice(0, 10));
   const end = all ? snapshot.asOf : (query.get("to") ?? snapshot.asOf);
   const valid = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) &&
     Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
