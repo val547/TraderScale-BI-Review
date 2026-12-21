@@ -218,6 +218,20 @@ function publishSnapshot(raw: Awaited<ReturnType<typeof buildSnapshot>>, generat
     return cache;
 }
 
+let creatorSnapshotUpdate: ReturnType<typeof setTimeout> | undefined;
+function queueCreatorSnapshotUpdate() {
+  if (creatorSnapshotUpdate) return;
+  creatorSnapshotUpdate = setTimeout(() => {
+    creatorSnapshotUpdate = undefined;
+    if (!warehouseSnapshot || !snapshotCache) return;
+    try {
+      publishSnapshot(warehouseSnapshot, snapshotCache.generatedAt, snapshotCache.refreshAt);
+    } catch (error) {
+      console.error("Creator Partners snapshot update failed", error instanceof Error ? error.message : "Unknown error");
+    }
+  }, 500);
+}
+
 function refreshSnapshot() {
   if (snapshotRefresh) return snapshotRefresh;
   const startedAt = Date.now();
@@ -764,17 +778,13 @@ const server = createServer(async (request, response) => {
         const input = JSON.parse(await readBody(request, 8 * 1024 * 1024));
         const result = creatorRegistry.change(input?.version, input?.change, new Set(warehouseAffiliates.keys()));
         const preview = input.change.action === "import" && input.change.preview === true;
-        if (!preview) lastCreatorPartners = creatorRegistry.read().partners;
-        if (!preview && warehouseSnapshot && snapshotCache) {
-          try {
-            publishSnapshot(warehouseSnapshot, snapshotCache.generatedAt, snapshotCache.refreshAt);
-          } catch (error) {
-            console.error("Creator Partners snapshot update failed", error instanceof Error ? error.message : "Unknown error");
-            json(200, { ...result, reportingPending: true });
-            return;
-          }
+        if (preview) {
+          json(200, result);
+          return;
         }
-        json(200, result);
+        lastCreatorPartners = creatorRegistry.read().partners;
+        json(200, { ...result, reportingPending: true });
+        queueCreatorSnapshotUpdate();
       } else {
         json(405, { error: "Unsupported method." });
       }

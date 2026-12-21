@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
 export const creatorFields = [
-  "Affiliate Name", "Instagran", "TikTok", "X", "Discord", "Telegram", "Youtube", "Other",
+  "Affiliate Name", "Instagran", "Facebook", "TikTok", "X", "Discord", "Telegram", "WhatsApp", "Youtube", "Other",
   "post_title", "post_excerpt", "post_status", "post_parent", "menu_order", "post_date",
   "discount_type", "coupon_amount", "free_shipping", "expiry_date", "minimum_amount", "maximum_amount",
   "individual_use", "exclude_sale_items", "product_ids", "exclude_product_ids", "product_categories",
