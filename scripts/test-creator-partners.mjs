@@ -8,7 +8,7 @@ import { attachCreatorPartners, snapshotView } from '../lib/bi-snapshot.ts';
 const ui = readFileSync(new URL('../public/dashboard/creator-partners.js', import.meta.url), 'utf8');
 const parse = new Function(ui + '\nreturn parseCreatorImport;')();
 const groups = new Function(ui.match(/const fieldGroups = \[[\s\S]*?\n  \];/)[0] + '\nreturn fieldGroups;')();
-assert.equal(creatorFields.length, 61);
+assert.equal(creatorFields.length, 63);
 assert.deepEqual(groups.flatMap(([, fields]) => fields).sort(), [...creatorFields].sort());
 assert.deepEqual(parse('\uFEFFAffiliate Name,post_title,post_excerpt\r\n"Name, Jr",code,"multi\nline"', creatorFields),
   [{ fields: { 'Affiliate Name': 'Name, Jr', post_title: 'code', post_excerpt: 'multi\nline' } }]);
@@ -18,7 +18,7 @@ assert.throws(() => parse('post_title\n"code"x', creatorFields), /Invalid quotes
 const folder = mkdtempSync(join(tmpdir(), 'creator-registry-'));
 const filename = join(folder, 'registry.sqlite');
 let db = openCreatorRegistry(filename);
-const codes = [{ fields: { 'Affiliate Name': 'Creator A', post_title: 'CodeA', Telegram: '@a' } }];
+const codes = parse('Affiliate Name,post_title,Telegram,Facebook,Whatsapp\nCreator A,CodeA,@a,https://www.facebook.com/creator-a,https://wa.me/15550100000', creatorFields);
 const ids = new Set(['warehouse-b']);
 try {
   assert.equal(db.change(0, { action: 'import', entries: codes, preview: true }, ids).summary.created, 1);
@@ -29,6 +29,8 @@ try {
   db = openCreatorRegistry(filename);
   db.change(1, { action: 'import', entries: [{ fields: { post_title: 'codea', Telegram: '' } }] }, ids);
   assert.equal(db.read().partners[0].fields.Telegram, '@a');
+  assert.equal(db.read().partners[0].fields.Facebook, 'https://www.facebook.com/creator-a');
+  assert.equal(db.read().partners[0].fields.WhatsApp, 'https://wa.me/15550100000');
   assert.throws(() => db.change(2, { action: 'import', entries: [
     { fields: { 'Affiliate Name': 'Creator B', post_title: 'CodeB' } },
     { fields: { 'Affiliate Name': 'Not A', post_title: 'CODEA' } },
