@@ -109,6 +109,7 @@ async function getCompetition(query: URLSearchParams) {
 }
 
 const snapshotStaleMs = 7 * 24 * 60 * 60_000;
+const snapshotRefreshHours = [5, 6, 7, 8, 9, 10, 11, 12, 13];
 const kyivClock = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/Kyiv",
   year: "numeric", month: "2-digit", day: "2-digit",
@@ -121,10 +122,13 @@ function kyivLocalMinute(timestamp: number) {
 }
 
 function nextSnapshotRefreshAt(timestamp: number) {
-  const local = new Date(kyivLocalMinute(timestamp));
-  const today = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), 5, 45);
-  const target = local.getTime() < today ? today : today + 24 * 60 * 60_000;
-  // At the scheduled hour Kyiv has already switched to the day's UTC offset.
+  const localMinute = kyivLocalMinute(timestamp);
+  const local = new Date(localMinute);
+  const day = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  // Rebuild after the morning run so late warehouse arrivals reach BI the same day.
+  const target = snapshotRefreshHours.map((hour) => day + (hour * 60 + 45) * 60_000)
+    .find((slot) => slot > localMinute) ?? day + (24 * 60 + 5 * 60 + 45) * 60_000;
+  // At the scheduled hours Kyiv has already switched to the day's UTC offset.
   return target - (kyivLocalMinute(target) - target);
 }
 
@@ -850,7 +854,8 @@ const server = createServer(async (request, response) => {
           quality: value.quality,
           revision: cache.etag,
           generatedAt: new Date(cache.generatedAt).toISOString(),
-          refreshCadence: "daily",
+          refreshCadence: "hourly-morning",
+          nextRefreshAt: new Date(cache.refreshAt).toISOString(),
         }), "application/json; charset=utf-8");
       } else if (url.searchParams.get("view") === "affiliate-diagnostics") {
         send(response, 200, JSON.stringify(affiliateSnapshotDiagnostics(cache.value)), "application/json; charset=utf-8");
