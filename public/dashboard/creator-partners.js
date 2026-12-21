@@ -66,7 +66,7 @@ if (typeof document !== 'undefined') {
   let registry, editedId, pending, pendingVersion;
   let busy = false;
   const fieldGroups = [
-    ['Creator and social profiles', ['Affiliate Name', 'Instagran', 'TikTok', 'X', 'Discord', 'Telegram', 'Youtube', 'Other', 'post_title']],
+    ['Creator and social profiles', ['Affiliate Name', 'Instagran', 'Facebook', 'TikTok', 'X', 'Discord', 'Telegram', 'WhatsApp', 'Youtube', 'Other', 'post_title']],
     ['Coupon record and discount', ['post_excerpt', 'post_status', 'post_parent', 'menu_order', 'post_date', 'discount_type', 'coupon_amount', 'free_shipping', 'expiry_date', 'minimum_amount', 'maximum_amount', 'sc_coupon_validity', 'validity_suffix', 'wc_sc_max_discount', 'wc_sc_expiry_time']],
     ['Use limits and eligibility', ['individual_use', 'customer_email', 'usage_limit', 'usage_limit_per_user', 'limit_usage_to_x_items', 'usage_count', '_used_by', 'sc_restrict_to_new_user', 'wc_sc_order_count_restriction', 'wc_sc_excluded_customer_email', 'sc_disable_email_restriction']],
     ['Products and categories', ['exclude_sale_items', 'product_ids', 'exclude_product_ids', 'product_categories', 'exclude_product_categories', 'wc_sc_add_product_details', 'wc_sc_product_attribute_ids', 'wc_sc_exclude_product_attribute_ids', 'wc_sc_taxonomy_restrictions', 'wc_sc_product_quantity_restrictions', 'wc_sc_cheapest_costliest_settings', 'is_pick_price_of_product']],
@@ -203,17 +203,23 @@ if (typeof document !== 'undefined') {
   async function save(change, dialog, errorId, message, submit) {
     if (busy) return;
     busy = true;
+    const label = submit.textContent;
     submit.disabled = true;
+    submit.textContent = change.action === 'import' ? 'Importing…' : 'Saving…';
+    dialogError(errorId);
     try {
       const result = await request(change, pendingVersion);
       dialog.close();
-      await load(message + (result.reportingPending ? ' BI reporting will update on the next successful refresh.' : ''));
+      const confirmation = message + (result.reportingPending ? ' BI reports are updating in the background.' : '');
+      status(confirmation);
+      await load(confirmation);
     } catch (error) {
       dialogError(errorId, error.message);
       if (error.status === 409) await load('The registry changed. Close this dialog and reopen the record.');
     } finally {
       busy = false;
       submit.disabled = false;
+      submit.textContent = label;
     }
   }
   document.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
